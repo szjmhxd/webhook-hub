@@ -59,6 +59,11 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     app.state.settings = settings
     app.state.store = db
 
+    # 路由
+    from .routes.hook import router as hook_router
+
+    app.include_router(hook_router)
+
     # 静态文件
     from pathlib import Path
 
