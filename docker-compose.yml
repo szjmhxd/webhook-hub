@@ -1,6 +1,6 @@
 services:
   webhook-hub:
-    # 生产镜像由 GitHub Actions 构建并推送到 GHCR（私有包），watchtower 自动拉新
+    # 生产镜像由 GitHub Actions 构建并推送到 GHCR，watchtower 自动拉新
     image: ghcr.io/szjmhxd/webhook-hub:latest
     container_name: webhook-hub
     restart: unless-stopped
@@ -45,8 +45,10 @@ services:
       - WATCHTOWER_TIMEOUT=30s
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      # 拉取 GHCR 私有包的登录凭据（先 docker login ghcr.io；挂载前用 ls -ld 确认是文件而非目录）
-      - /root/.docker/config.json:/root/.docker/config.json:ro
+      # 镜像包当前为公开（匿名可直接拉取），无需挂载凭据；
+      # 若以后把 GHCR 包改为 Private：先 docker login ghcr.io（PAT 仅勾 read:packages），
+      # 再用 ls -ld /root/.docker/config.json 确认为文件后取消下面这行注释：
+      # - /root/.docker/config.json:/root/.docker/config.json:ro
 
 # networks:
 #   mysql_net:

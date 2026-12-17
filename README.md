@@ -60,23 +60,15 @@ cp .env.example .env
 必填项：`MYSQL_HOST`、`MYSQL_USER`、`MYSQL_PASSWORD`、`MYSQL_DATABASE`、`ADMIN_PASSWORD`、`SESSION_SECRET`（用 `openssl rand -hex 32` 生成）。  
 如果 Webhook Hub 与 MySQL 在同一 Docker 网络，把 `MYSQL_HOST` 改成 MySQL 容器名，并在 `docker-compose.yml` 里放开 `networks` 注释加入该网络；若 MySQL 在宿主机上，用默认 `host.docker.internal`。
 
-### 3. 登录 GHCR 并启动（含 watchtower 自动更新）
+### 3. 启动（含 watchtower 自动更新）
 
-镜像由 GitHub Actions 构建并推送到 GHCR 私有包，NAS 上先登录一次 GHCR（凭据保存在 `/root/.docker/config.json`）：
+镜像由 GitHub Actions 构建并推送到 GHCR（`ghcr.io/szjmhxd/webhook-hub`）。当前包为公开，匿名即可拉取，无需登录；若以后改为私有，先 `docker login ghcr.io`（Classic PAT 只勾 `read:packages`）并用 `ls -ld /root/.docker/config.json` 确认是文件，再取消 compose 里该挂载注释。
 
 ```bash
-# 用 GitHub Classic PAT（只勾 read:packages，No expiration）登录
-echo "ghp_你的token" | docker login ghcr.io -u szjmhxd --password-stdin
-
-# 确认凭据是文件而非目录（Docker 挂载不存在的源会静默建目录）
-ls -ld /root/.docker/config.json
-
 docker compose pull
 docker compose up -d
 docker compose logs -f webhook-hub
 ```
-
-> 也可以把 GHCR 包改为 Public，然后删除 compose 里 watchtower 的 `/root/.docker/config.json` 挂载；默认推荐保持私有 + PAT。
 
 启动后：
 - 健康检查：`http://<NAS IP>:8787/api/health` → `{"ok":true,"version":"<短commit>","db":true}`（`/healthz` 同）
@@ -104,9 +96,9 @@ curl -s http://127.0.0.1:8787/api/health   # version 变为新短 commit 即上�
 
 | 症状 | 根因 | 解法 |
 |---|---|---|
-| `docker pull` 401 | GHCR 包默认 Private | 服务器 `docker login ghcr.io`（PAT 只勾 `read:packages`） |
+| `docker pull` 401 | GHCR 包被设为私有 | 服务器 `docker login ghcr.io`（PAT 只勾 `read:packages`），启用 compose 中 config.json 挂载 |
 | watchtower 崩溃循环：`client version 1.25 is too old` | 新 daemon 最低 API 1.44，watchtower 客户端太老 | compose 已带 `DOCKER_API_VERSION=1.44` |
-| watchtower 崩溃循环：读配置失败 | 挂载源路径不存在，Docker 建成了目录 | `ls -ld /root/.docker/config.json` 确认是文件 |
+| watchtower 崩溃循环：读配置失败 | 挂载源路径不存在，Docker 建成了目录 | 若改用私有包，先 `ls -ld /root/.docker/config.json` 确认是文件 |
 | Actions 推镜像 403 | 仓库 Workflow 默认权限为 read | 仓库 Settings → Actions → General → Workflow permissions 选 Read and write（本仓库已设置） |
 
 **镜像标签**：`latest`（watchtower 使用）、`main`（分支）、裸短 commit（如 `b518c05`，回溯用）。构建时短 commit 通过 `BUILD_VERSION` 注入，`/api/health` 与页面页脚可见。本地调试可直接 `docker build --build-arg BUILD_VERSION=dev -t webhook-hub:dev .`。
