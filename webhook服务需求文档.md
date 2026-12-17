@@ -1,0 +1,258 @@
+# 自建 Webhook 接收服务 需求文档
+
+- 版本：v1.2
+- 日期：2026-12-18
+- 关联项目：青龙（`E:\learn\青龙`）
+- 状态：待评审
+
+---
+
+## 1. 背景
+
+当前每日奖励检查链路：
+
+```
+Windows（BetterGI 通知） → xxtui 推送平台（云端） → 青龙脚本抓取 xxtui 历史页 → SQLite → 判断 → 邮件提醒
+```
+
+问题：
+
+- xxtui 已把历史查询接口从 `/xxtui/history/{key}`（公开）改为 `/xxtui/history`（登录态，返回 `code:1007 no login`），旧链路失效。
+- 若继续用 xxtui 需定期手动更新登录 Cookie，且 Cookie 会过期，维护成本高。
+- 历史数据落在第三方平台，不可控。
+
+因此决定：**脱离 xxtui，在 NAS 上自建 Webhook 接收服务**，作为后续所有 webhook 通知的统一接收、落库、查看入口。
+
+---
+
+## 2. 目标
+
+1. 提供一个自托管（Docker）的 Webhook 接收服务，接收来自不同来源的 HTTP 通知并原样存入 MySQL。
+2. 提供 Web 管理页面，可分页查看/检索收到的消息。
+3. 默认只接受携带有效 Token 的请求，无 Token 或 Token 错误的请求拒绝；Token 校验方式、动态规则、IP 黑白名单均按标题独立可配。
+4. 支撑「每日奖励检查」业务：BetterGI 发来的「已领取」通知能被可靠落库，由青龙在每天 4 点业务日界后检查并邮件提醒。
+5. 架构可扩展：后续新增其它 webhook 来源时，只需新增一个来源/Token，不改服务代码。
+
+## 3. 非目标（本期不做）
+
+- 不做推送转发（微信/企业微信/钉钉/飞书等渠道分发）。
+- 不做公网多租户、高可用集群、消息队列。
+- 不做复杂工作流编排（n8n 类能力）。
+- 不迁移 xxtui 的历史消息（原 SQLite 中数据为空）。
+
+---
+
+## 4. 用户与运行环境
+
+| 项 | 说明 |
+|---|---|
+| 发送端 | Windows 机器上的 BetterGI「全局通知设置」；后续还会有其它脚本/服务/监控的 webhook |
+| 接收端 | NAS（飞牛 fnOS）上的 Docker 容器，与 MySQL 容器同机/同 Docker 网络 |
+| 消费端 | 青龙面板（Docker）上的定时任务脚本，需读取 MySQL（或通过服务 API 查询） |
+| 数据库 | NAS 上已有的 MySQL Docker 实例，新建独立库/表，不与其它业务混表 |
+| 访问方式 | 局域网为主（Windows → NAS 内网 IP:端口）；是否经反向代理暴露公网待确认 |
+
+---
+
+## 5. 功能性需求
+
+### FR-1 Webhook 接收
+
+- 接收 `POST` 请求，支持任意来源的 JSON / 表单 / 纯文本 body，**不校验业务字段结构**，原样保存。
+- URL 形如 `POST /hook/<标题>` 或 `POST /hook/<标题>/<token>`，**URL 必须包含标题**（标题即来源标识，按路径区分来源）；标题及该标题下的各项设置见 FR-2。
+- 处理逻辑：标题匹配 → IP 策略 → 校验 Token → 写 MySQL → 返回 `200 {"ok":true}`；响应要快（建议 < 500ms），避免发送端超时。
+- 记录字段至少包含：来源(source)、接收时间(Asia/Shanghai)、HTTP 方法、Content-Type、远端 IP、原始 body、可选的提取文本（用于关键字搜索）。
+- 写库失败返回 5xx 并记录日志，不静默丢数据。
+
+### FR-2 标题（Title）与鉴权
+
+**核心概念：标题（Title）** = 一个 webhook 接收条目的唯一标识，出现在 URL 路径中（`/hook/<标题>/...`）。**每个标题的以下全部设置相互独立**，在 Web 页面配置，保存即生效，新增/修改/停用无需改代码、无需重启服务。
+
+| 设置项 | 取值 | 说明 |
+|---|---|---|
+| 标题（title） | URL 安全短名（字母/数字/`-`/`_`，≤64 字符），唯一 | URL 必须包含标题，例如 `http://<NAS IP>:<端口>/hook/bettergi/<token>` |
+| 显示名 / 备注 | 任意文本 | 仅页面展示用，如「BetterGI 每日奖励」 |
+| 启用开关 | 启用 / 停用 | 停用后该标题的请求一律拒绝，不写库 |
+| Token 传递方式 | 路径 / 请求头 `X-Webhook-Token` / 两者均可 | 可分别开关。适配只能配 URL 的发送端（BetterGI：Token 放路径）和能配 Header 的发送端 |
+| Token 校验模式 | 关闭 / 静态 / 动态 | 关闭：不要求传 Token（**已确认允许**，默认仍为静态）；静态：固定 Token；动态：按规则实时计算 |
+| 静态 Token | ≥32 位随机串 | 可一键生成/轮换；页面脱敏显示，日志不打印 |
+| 动态 Token 规则 | 见下 | 每个标题独立一份规则 |
+| IP 黑白名单 | 不限制 / 白名单 / 黑名单 + 名单内容 | 名单支持单 IP 与 CIDR 网段，逗号或换行分隔；每个标题独立 |
+
+**动态 Token 规则（每个标题可单独配置）**
+
+- 默认规则：**明文 = 标题（title），密钥 = UTC+8（Asia/Shanghai）日期**，用密钥加密明文得到密文作为 Token。
+- 默认算法（已选型）：**HMAC-SHA256**，`token = hex( HMAC-SHA256( key = "YYYYMMDD"(Asia/Shanghai), msg = 标题 ) )`，小写十六进制，默认取前 32 位（16 字节），可配为完整 64 位。
+- 示例：标题 `bettergi`，日期 `2026-12-18` → 密钥 `20261218` → 明文 `bettergi` → 密文即当日 Token。
+- 时间粒度默认按「天」，每天 00:00（Asia/Shanghai，与业务日界 04:00 同为 UTC+8）自动更换；无需在服务端存储密钥，Token 由标题与日期实时算出。
+- 可配参数（每个标题独立，默认值如上）：
+  - `clear_text`：明文来源，默认标题（可改为自定义字符串）
+  - `date_tz`：日期时区，默认 `Asia/Shanghai`（UTC+8）
+  - `date_format`：密钥日期格式，默认 `YYYYMMDD`（可选 `YYYY-MM-DD`、`YYYYMMDDHH` 等，按需支持到小时/分钟）
+  - `algorithm`：`HMAC-SHA256`（默认）/ `HMAC-SHA1`
+  - `token_length`：输出长度，默认 32 位（可选 64 位完整）
+- 校验：收到 Token 后按当前时间（及容错窗口内的相邻周期，默认 ±1 天，可关闭）计算比对，任一命中即通过；缺失/不匹配返回 401，不写库。
+- 页面提供「当前动态 Token + 下次变更倒计时」展示与一键复制，便于给发送端配置和自测；不发日志、不回显在访问日志中。
+
+**IP 黑白名单判定（每个标题独立，在 Token 校验之前执行）**
+
+- 黑名单命中 → 拒绝 403；启用白名单且来源 IP 不在名单内 → 拒绝 403；均不写库。
+- 默认取 TCP 直连远端 IP；**默认信任反向代理头**（`X-Forwarded-For` / `X-Real-IP`），因为通常经过局域网代理，且电脑和 NAS 上可能开着其他代理未关闭。
+- 客户端 IP 解析顺序：`X-Forwarded-For` 第一个 IP → `X-Real-IP` → TCP 直连远端 IP；白名单/黑名单基于解析后的客户端 IP 判定。
+- 是否信任代理头做成全局开关，默认开启（可关闭）。
+
+**校验顺序**：标题存在且启用 → IP 策略 → Token 校验（模式为「关闭」则跳过）→ 写库 → 返回 200。错误 Token 返回 401，IP 拒绝 403，标题不存在或已停用返回 404，均不写库。
+
+### FR-3 存储（MySQL）
+
+- 数据落 NAS 现有 MySQL，独立库（如 `webhook_hub`）+ 表 `messages`（消息）与 `titles`（标题配置）。
+- 建议表结构：
+
+```sql
+CREATE TABLE messages (
+  id          BIGINT AUTO_INCREMENT PRIMARY KEY,
+  source      VARCHAR(64)  NOT NULL COMMENT '来源，如 bettergi / uptime / gitlab',
+  received_at DATETIME     NOT NULL COMMENT '接收时间，Asia/Shanghai',
+  method      VARCHAR(10)  NOT NULL,
+  content_type VARCHAR(255),
+  remote_ip   VARCHAR(64),
+  body        LONGTEXT     NOT NULL COMMENT '原始 body',
+  text_content MEDIUMTEXT  COMMENT '提取出的可读文本，供关键词检索',
+  KEY idx_received_at (received_at),
+  KEY idx_source_time (source, received_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+```
+
+- 标题配置表（FR-2 每个标题的独立设置，一行一个标题；`messages.source` 对应 `titles.title`）：
+
+```sql
+CREATE TABLE titles (
+  id              BIGINT AUTO_INCREMENT PRIMARY KEY,
+  title           VARCHAR(64)  NOT NULL UNIQUE COMMENT 'URL 路径中的标题标识',
+  display_name    VARCHAR(128) COMMENT '显示名/备注',
+  enabled         TINYINT(1)   NOT NULL DEFAULT 1,
+  token_mode      ENUM('off','static','dynamic') NOT NULL DEFAULT 'static' COMMENT 'Token 校验模式',
+  token           VARCHAR(128) NULL COMMENT '静态 Token',
+  token_in_path   TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '允许路径传 Token',
+  token_in_header TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '允许 X-Webhook-Token 头传 Token',
+  ip_policy       ENUM('none','whitelist','blacklist') NOT NULL DEFAULT 'none',
+  ip_list         TEXT NULL COMMENT 'IP/CIDR 列表',
+  dynamic_rule    JSON NULL COMMENT '动态 Token 规则：clear_text/date_tz/date_format/algorithm/token_length/window',
+  created_at      DATETIME NOT NULL,
+  updated_at      DATETIME NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+```
+
+- 字符集 `utf8mb4`；时间统一按 Asia/Shanghai 存储。
+- 写入使用连接池；MySQL 账号使用最小权限：本服务对该库需 `messages` 的 INSERT/SELECT/DELETE（清理）和 `titles` 的 INSERT/UPDATE/SELECT/DELETE；青龙查询账号只读 `messages`。
+
+### FR-4 Web 管理页面
+
+- 提供浏览器页面（服务自带，无需另装 phpMyAdmin 也可用）：
+  - 消息列表：分页、按时间倒序；显示来源、时间、内容摘要。
+  - 筛选：按来源、时间范围（快捷「今天 4 点后」等）、关键字搜索。
+  - 详情：查看完整 body / 原始 JSON。
+  - 可选：删除单条/批量清理。
+- Web 页面本身需要登录保护（账号密码或管理员 Token），防止局域网内无权限查看。
+- 标题管理（每个标题独立配置）：新增/编辑/停用/删除标题；设置 Token 传递方式（路径 / 请求头）、Token 校验模式（关闭/静态/动态）、静态 Token（生成/轮换）、动态 Token 规则（明文来源、日期时区/格式、算法、输出长度、容错窗口）、IP 黑白名单；保存即生效。
+- 页面展示每个标题的完整接收 URL（便于复制给发送端）、当前动态 Token 及下次变更倒计时；静态 Token 默认脱敏显示。
+- 响应式不强求，桌面浏览器可用即可。
+
+### FR-5 数据保留与清理
+
+- 支持配置保留天数（默认建议 30 天），定时或查询时清理过期数据。
+- 每日奖励判断所需的当天数据必须可靠保留（至少覆盖 4 点日界前一天的余量）。
+
+### FR-6 查询接口（供青龙脚本）
+
+两种方式二选一或同时提供，实施时确认：
+
+- **A. 青龙直接查 MySQL**：青龙脚本用只读账号执行 SQL：查 `received_at >= 今天 04:00` 且 `text_content LIKE '%…%'` 的记录。
+- **B. HTTP 只读 API**：`GET /api/messages?source=&since=&keyword=&token=<read_token>`，青龙用 `requests` 调用。
+
+### FR-7 每日奖励检查（青龙侧）
+
+保留现有业务规则和邮件推送，仅替换数据来源：
+
+- 业务日界：每天 **04:00（Asia/Shanghai）**；检查范围 = 今日 04:00 至脚本运行时刻。
+- 命中条件：来源为 BetterGI，内容同时包含 `daily.reward`（或 `[daily.reward]`）与 `已领取`（关键字做成可配置，上线前用 BetterGI 真实推送样本校准）。
+- 有记录 → 日志「已有记录，无需提醒」，不发邮件。
+- 无记录 → 发送「每日奖励未领取提醒」邮件（沿用现有 SMTP、发件人、收件人，支持环境变量覆盖）。
+- 脚本异常（连不上库、代码异常等）→ 发送「失败告警」邮件并输出堆栈。
+- 定时：青龙 Cron `0 9 * * *`（每天 9 点），时区固定 Asia/Shanghai。
+- 日志只输出到 stdout，青龙日志面板可见。
+- 移除：xxtui 历史抓取、Cookie、SQLite（`genshin_bettergi_xxtui.db`）、4 点翻页同步逻辑。
+
+---
+
+## 6. 非功能性需求
+
+| 类别 | 要求 |
+|---|---|
+| 部署 | Docker 单容器优先，提供 `docker-compose.yml`；接入现有 MySQL（同一 Docker 网络或 host 内网地址）；一条命令启动 |
+| 资源 | 常驻内存尽量 < 200MB（自建轻量方案）；CPU 占用可忽略 |
+| 安全 | 默认写入必须 Token 校验（每个标题可设为静态/动态/关闭）；支持按标题配置 IP 黑白名单；Web/API 需鉴权；Token 不回显在日志和页面明文里（静态 Token 脱敏）；默认仅局域网访问，不直接暴露公网 |
+| 可靠性 | 容器 `restart: unless-stopped`；异常日志清晰；数据库断开后能自动重连 |
+| 可维护性 | 配置走环境变量（端口、MySQL 连接、Token、保留天数、Web 登录口令）；数据在 MySQL 可随时备份 |
+| 兼容性 | 能接任意 JSON 结构的 webhook；对 body 大小做合理上限（如 1~5MB，可配置） |
+| 时区 | 容器 `TZ=Asia/Shanghai`，业务日界 04:00 不漂移 |
+
+---
+
+## 7. 方案选型（待确认）
+
+| 方案 | 优点 | 缺点 | 结论 |
+|---|---|---|---|
+| **自建极简接收服务**（FastAPI/Flask + pymysql + 简易网页） | 完全贴合需求；轻量；Token/页面/表结构自定义；代码量小易维护 | 需要写并维护约 100~200 行代码 + 前端页面 | **推荐** |
+| n8n | 现成、生态成熟、可编排 | 偏重；不是消息收件箱；MySQL 非一等支持；升级破坏性变更；许可 fair-code | 备选，仅在后续需要大量自动化编排时考虑 |
+| 开源 request-bin（Hooklex / Testhooks / hookdash / webhook.site 自托管等） | 现成、有 Web 页面 | 存储为 SQLite/PostgreSQL，不满足 MySQL；偏调试工具 | 不采用 |
+| Gotify | 有 MySQL、有页面、原生应用 Token | 只接受固定 message 格式，接不了第三方任意 webhook | 不采用 |
+
+---
+
+## 8. 现有资产
+
+| 文件 / 配置 | 说明 | 处理 |
+|---|---|---|
+| `E:\test\python\xxtui\xxtui_query\check_daily_reward.py` | Windows 原版脚本 | 保留作参考，不再用于 xxtui |
+| `E:\test\python\xxtui\xxtui_query\check_daily_reward_fnos.py` | fnOS 版脚本 | 同上 |
+| `E:\learn\青龙\check_daily_reward_ql.py` | 青龙版（含 Cookie 方案） | 改造为查新数据源，去掉 xxtui/SQLite |
+| `E:\learn\青龙\genshin_bettergi_xxtui.db` | SQLite（无数据） | 废弃可删 |
+| BetterGI 全局通知设置 | 当前指向 xxtui（或旧 webhook 地址） | 改填新服务 URL：`http://<NAS内网IP>:<端口>/hook/<token>` |
+| 163 SMTP 邮箱配置 | 发件 `zlzzz122@163.com` → `1554764876@qq.com` | 保留，环境变量可覆盖 |
+
+---
+
+## 9. 验收标准
+
+- [ ] `docker compose up -d` 后服务正常运行，容器重启后数据不丢。
+- [ ] 使用正确 Token 的 POST 请求被写入 MySQL，返回 200；无 Token / 错误 Token 返回 401/403 且不写库。
+- [ ] 每个标题的 Token 传递方式、校验模式（关闭/静态/动态）、动态规则、IP 黑白名单独立生效，修改一个标题不影响其它标题。
+- [ ] URL 必须包含标题（`/hook/<标题>/...`），不存在的标题或已停用标题返回 404 且不写库。
+- [ ] 动态 Token：按「标题明文 + UTC+8 日期密钥 + HMAC-SHA256」规则计算且在当前日期（含容错窗口）内的 Token 通过，错误或缺失返回 401 且不写库；页面显示当前动态 Token 和下次变更倒计时。
+- [ ] IP 黑白名单：黑名单命中或白名单外来源返回 403 且不写库。
+- [ ] 浏览器打开 Web 页面需登录，能分页查看消息、按来源/时间/关键字筛选、查看完整内容。
+- [ ] BetterGI 测试通知能被接收并出现在页面和 MySQL 中，中文无乱码。
+- [ ] 青龙脚本在「今日 4 点后无已领取记录」时发出未领取提醒邮件；有记录时不发。
+- [ ] 数据库连接失败等异常时，青龙脚本发出失败告警邮件并打印堆栈。
+- [ ] 4 点日界在容器时区为 UTC 时仍正确（以 Asia/Shanghai 计算）。
+- [ ] 新增一个来源只需加 Token，无需改代码即可接入。
+
+---
+
+## 10. 待确认问题
+
+1. 部署形态：确认走「自建极简服务」，还是仍想用 n8n？
+2. 服务监听端口（如 8787）及是否需要经反向代理/HTTPS 暴露到公网？
+3. Web 管理页面登录方式：账号密码 / 单管理员 Token / 复用服务 Token？
+4. 数据保留天数（默认 30 天？）。
+5. 青龙侧取数方式：直连 MySQL（只读账号）还是走 HTTP 查询 API？
+6. BetterGI 实际推送的请求体样本（字段、编码格式），用于确认关键字匹配规则（`daily.reward` / `已领取`）。
+7. 后续计划接入的其它 webhook 来源清单（用于预留 source 命名和 Token）。
+8. NAS 上 MySQL 的连接信息（库名、账号、端口、Docker 网络名）。
+
+**已确认（原待确认问题 9~11）**
+
+- Token 校验模式「关闭」：**允许**，每个标题可自行开启；默认仍为静态。
+- 动态 Token 默认规则：**明文 = 标题，密钥 = UTC+8 日期，算法 HMAC-SHA256**（小写十六进制，默认取前 32 位）；可按标题配置明文、日期时区/格式、算法、输出长度、容错窗口。
+- IP 黑白名单支持 CIDR 网段；**默认信任反向代理头**（`X-Forwarded-For` / `X-Real-IP`），解析顺序 XFF 第一个 IP → X-Real-IP → TCP 直连 IP；信任开关默认开启，可关闭。
