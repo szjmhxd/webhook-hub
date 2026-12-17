@@ -61,9 +61,11 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     # 路由
     from .routes.admin import router as admin_router
+    from .routes.api import router as api_router
     from .routes.hook import router as hook_router
 
     app.include_router(hook_router)
+    app.include_router(api_router)
     app.include_router(admin_router)
 
     # 静态文件

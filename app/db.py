@@ -281,6 +281,45 @@ class Store:
                 rows = list(cur.fetchall())
         return rows, total
 
+    def list_messages_full(
+        self,
+        *,
+        source: str | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        keyword: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """只读查询 API 使用：返回完整字段（含 body），按接收时间倒序。"""
+        where: list[str] = []
+        params: list[Any] = []
+        if source:
+            where.append("source = %s")
+            params.append(source)
+        if since is not None:
+            where.append("received_at >= %s")
+            params.append(since)
+        if until is not None:
+            where.append("received_at <= %s")
+            params.append(until)
+        if keyword:
+            kw = keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            where.append("(text_content LIKE %s OR body LIKE %s)")
+            params.extend([f"%{kw}%", f"%{kw}%"])
+        clause = ("WHERE " + " AND ".join(where)) if where else ""
+        with self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"""
+                    SELECT id, source, received_at, method, content_type, remote_ip, body, text_content
+                    FROM messages {clause}
+                    ORDER BY received_at DESC, id DESC
+                    LIMIT %s
+                    """,
+                    [*params, limit],
+                )
+                return list(cur.fetchall())
+
     def get_message(self, message_id: int) -> dict[str, Any] | None:
         with self._conn() as conn:
             with conn.cursor() as cur:
