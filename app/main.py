@@ -1,6 +1,7 @@
 """FastAPI 应用入口。"""
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -13,6 +14,25 @@ from .config import Settings
 from .db import Store
 
 log = logging.getLogger("webhook_hub")
+
+
+def _cleanup_once(db, settings: Settings) -> int:
+    """执行一次过期数据清理，返回删除条数。"""
+    return db.cleanup_expired(settings.retention_days)
+
+
+async def _cleanup_loop(db, settings: Settings) -> None:
+    """后台定时清理：按 RETENTION_DAYS 删除过期消息。"""
+    while True:
+        try:
+            deleted = await asyncio.to_thread(_cleanup_once, db, settings)
+            if deleted:
+                log.info("定时清理过期消息 %s 条（保留 %s 天）", deleted, settings.retention_days)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log.warning("定时清理过期消息失败（稍后重试）: %s", exc)
+        await asyncio.sleep(settings.cleanup_interval_seconds)
 
 
 def setup_logging(level: str = "INFO") -> None:
@@ -46,8 +66,19 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             log.info("数据库表结构检查完成")
         except Exception as exc:  # noqa: BLE001
             log.error("启动时初始化数据库失败（服务仍会启动，数据库恢复后自动重连）: %s", exc)
-        yield
-        db.close()
+        cleanup_task = None
+        if hasattr(db, "cleanup_expired"):
+            cleanup_task = asyncio.create_task(_cleanup_loop(db, settings))
+        try:
+            yield
+        finally:
+            if cleanup_task is not None:
+                cleanup_task.cancel()
+                try:
+                    await cleanup_task
+                except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                    pass
+            db.close()
 
     app = FastAPI(
         title="Webhook Hub",
