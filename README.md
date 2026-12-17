@@ -34,7 +34,7 @@ app/
   static/            app.css / app.js
 sql/schema.sql       表结构（启动时也会自动 CREATE TABLE IF NOT EXISTS）
 qinglong/            青龙每日奖励检查脚本
-tests/               pytest 自动化测试（39 项）
+tests/               pytest 自动化测试（43 项）
 ```
 
 ## 快速开始（NAS / Docker）
@@ -60,23 +60,62 @@ cp .env.example .env
 必填项：`MYSQL_HOST`、`MYSQL_USER`、`MYSQL_PASSWORD`、`MYSQL_DATABASE`、`ADMIN_PASSWORD`、`SESSION_SECRET`（用 `openssl rand -hex 32` 生成）。  
 如果 Webhook Hub 与 MySQL 在同一 Docker 网络，把 `MYSQL_HOST` 改成 MySQL 容器名，并在 `docker-compose.yml` 里放开 `networks` 注释加入该网络；若 MySQL 在宿主机上，用默认 `host.docker.internal`。
 
-### 3. 启动
+### 3. 登录 GHCR 并启动（含 watchtower 自动更新）
+
+镜像由 GitHub Actions 构建并推送到 GHCR 私有包，NAS 上先登录一次 GHCR（凭据保存在 `/root/.docker/config.json`）：
 
 ```bash
-docker compose up -d --build
+# 用 GitHub Classic PAT（只勾 read:packages，No expiration）登录
+echo "ghp_你的token" | docker login ghcr.io -u szjmhxd --password-stdin
+
+# 确认凭据是文件而非目录（Docker 挂载不存在的源会静默建目录）
+ls -ld /root/.docker/config.json
+
+docker compose pull
+docker compose up -d
 docker compose logs -f webhook-hub
 ```
 
+> 也可以把 GHCR 包改为 Public，然后删除 compose 里 watchtower 的 `/root/.docker/config.json` 挂载；默认推荐保持私有 + PAT。
+
 启动后：
-- 健康检查：`http://<NAS IP>:8787/healthz`
-- 管理后台：`http://<NAS IP>:8787/admin`（用 `ADMIN_USERNAME` / `ADMIN_PASSWORD` 登录）
+- 健康检查：`http://<NAS IP>:8787/api/health` → `{"ok":true,"version":"<短commit>","db":true}`（`/healthz` 同）
+- 管理后台：`http://<NAS IP>:8787/admin`（用 `ADMIN_USERNAME` / `ADMIN_PASSWORD` 登录，页脚显示当前运行版本）
+
+## 自动更新（git push → 自动构建 → NAS 自动上线）
+
+参考 [从 git push 到自动上线](https://szjmhxd.github.io/posts/b7f3c9d2/) 的流水线：
+
+```
+本地 git push main
+  → GitHub Actions（.github/workflows/build-and-push.yml）buildx 构建并推 GHCR
+  → 服务器 watchtower 每 5 分钟轮询
+  → 发现 ghcr.io/szjmhxd/webhook-hub:latest 新镜像 → 拉取 → 只重启带 watchtower.enable label 的 webhook-hub
+```
+
+**日常更新**：`git push` 后约 1 分钟镜像构建完成，最多 5 分钟 NAS 自动拉新重启。等不及时手动触发一轮：
+
+```bash
+docker exec webhook-hub-watchtower /watchtower --run-once
+curl -s http://127.0.0.1:8787/api/health   # version 变为新短 commit 即上线成功
+```
+
+**踩坑速查**：
+
+| 症状 | 根因 | 解法 |
+|---|---|---|
+| `docker pull` 401 | GHCR 包默认 Private | 服务器 `docker login ghcr.io`（PAT 只勾 `read:packages`） |
+| watchtower 崩溃循环：`client version 1.25 is too old` | 新 daemon 最低 API 1.44，watchtower 客户端太老 | compose 已带 `DOCKER_API_VERSION=1.44` |
+| watchtower 崩溃循环：读配置失败 | 挂载源路径不存在，Docker 建成了目录 | `ls -ld /root/.docker/config.json` 确认是文件 |
+| Actions 推镜像 403 | 仓库 Workflow 默认权限为 read | 仓库 Settings → Actions → General → Workflow permissions 选 Read and write（本仓库已设置） |
+
+**镜像标签**：`latest`（watchtower 使用）、`main`（分支）、裸短 commit（如 `b518c05`，回溯用）。构建时短 commit 通过 `BUILD_VERSION` 注入，`/api/health` 与页面页脚可见。本地调试可直接 `docker build --build-arg BUILD_VERSION=dev -t webhook-hub:dev .`。
 
 ## 配置项（环境变量）
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
-| `HOST_PORT` | `8787` | 宿主机映射端口（compose） |
-| `APP_PORT` | `8787` | 容器内监听端口 |
+| `APP_PORT` | `8787` | 容器内监听端口（需与 compose 中 `8787:8787` 容器侧一致，通常不改） |
 | `LOG_LEVEL` | `INFO` | 日志级别 |
 | `MYSQL_HOST` | `host.docker.internal` | MySQL 地址 |
 | `MYSQL_PORT` | `3306` | MySQL 端口 |
@@ -178,7 +217,7 @@ curl "http://<NAS IP>:8787/api/messages?source=bettergi&since=2026-12-18T04:00:0
 ```bash
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
-.venv\Scripts\python.exe -m pytest -q        # 39 passed
+.venv\Scripts\python.exe -m pytest -q        # 43 passed
 ```
 
 本地不带 `.env` 也可直接运行 `python -m app` 查看 `/healthz` 与登录页（数据库不可用时接口会明确报错，恢复后自动重连）。
