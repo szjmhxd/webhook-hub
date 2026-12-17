@@ -10,6 +10,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import __version__
 from .config import Settings
 from .db import Store
 
@@ -121,8 +122,11 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return response
 
     @app.get("/healthz")
+    @app.get("/api/health")
     async def healthz():
-        return {"ok": True, "db": db.ping()}
+        """健康检查：返回运行版本（短 commit）与数据库连通性，供 watchtower/人工验证部署结果。"""
+        version = settings.build_version or __version__
+        return {"ok": True, "version": version, "db": db.ping()}
 
     @app.exception_handler(404)
     async def not_found(request: Request, exc):  # noqa: ARG001

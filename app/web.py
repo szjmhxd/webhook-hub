@@ -6,6 +6,7 @@ from pathlib import Path
 
 from fastapi.templating import Jinja2Templates
 
+from . import __version__
 from .security import mask_token
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -40,6 +41,14 @@ def fmt_bytes(text: str | None) -> str:
     return f"{size / 1024:.1f} KB"
 
 
+def app_version(request) -> str:
+    """当前运行版本：优先 Docker 构建注入的短 commit，否则回退包版本号。"""
+    app = getattr(request, "app", None)
+    settings = getattr(app.state, "settings", None) if app is not None else None
+    return getattr(settings, "build_version", "") or __version__
+
+
+templates.env.globals["app_version"] = app_version
 templates.env.filters["pretty_json"] = pretty_json
 templates.env.filters["fmt_dt"] = fmt_dt
 templates.env.filters["fmt_bytes"] = fmt_bytes

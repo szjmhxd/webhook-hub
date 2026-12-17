@@ -20,6 +20,7 @@
       <div class="sidebar-spacer"></div>
       <div class="sidebar-footer">
         <span class="t-footnote t-secondary sidebar-user">已登录：{{ session.u }}</span>
+        <span class="t-caption-1 t-secondary sidebar-user">Webhook Hub v{{ app_version(request) }}</span>
         <form method="post" action="/admin/logout" class="inline-form">
           <input type="hidden" name="csrf_token" value="{{ session.csrf }}">
           <button class="btn btn--plain btn--compact" type="submit">退出登录</button>
@@ -43,6 +44,7 @@
       {% if error %}<div class="notice notice--error" role="alert">{{ error }}</div>{% endif %}
 
       {% block content %}{% endblock %}
+      <p class="t-caption-1 t-secondary mt-4">Webhook Hub v{{ app_version(request) }}</p>
     </main>
   </div>
 

@@ -619,6 +619,7 @@ textarea.field { min-height: 112px; resize: vertical; font-family: var(--font-mo
   place-items: center;
   padding: var(--space-5);
 }
+.login-wrap .login-version { text-align: center; margin-top: var(--space-4); }
 .login-card {
   width: 100%;
   max-width: 380px;

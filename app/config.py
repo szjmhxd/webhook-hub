@@ -33,6 +33,8 @@ class Settings:
     # 服务
     app_port: int = 8787
     log_level: str = "INFO"
+    # 构建版本（Docker 构建时由 Actions 注入短 commit，用于 /api/health 验证部署结果）
+    build_version: str = ""
 
     # MySQL
     mysql_host: str = "host.docker.internal"
@@ -64,6 +66,7 @@ class Settings:
         return cls(
             app_port=_env_int("APP_PORT", 8787, minimum=1, maximum=65535),
             log_level=(os.environ.get("LOG_LEVEL") or "INFO").strip().upper(),
+            build_version=(os.environ.get("APP_VERSION") or "").strip(),
             mysql_host=(os.environ.get("MYSQL_HOST") or "host.docker.internal").strip(),
             mysql_port=_env_int("MYSQL_PORT", 3306, minimum=1, maximum=65535),
             mysql_user=(os.environ.get("MYSQL_USER") or "webhook_app").strip(),
