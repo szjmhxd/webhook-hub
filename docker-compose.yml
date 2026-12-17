@@ -1,0 +1,24 @@
+services:
+  webhook-hub:
+    build: .
+    image: webhook-hub:latest
+    container_name: webhook-hub
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      - TZ=Asia/Shanghai
+    ports:
+      - "${HOST_PORT:-8787}:8787"
+    extra_hosts:
+      # 让容器内可用 host.docker.internal 访问宿主机上的 MySQL
+      - "host.docker.internal:host-gateway"
+    # 如果 MySQL 在另一个 Docker 网络中，取消下面注释并改成实际网络名：
+    # networks:
+    #   - default
+    #   - mysql_net
+    # volumes:
+    #   - ./logs:/app/logs
+
+# networks:
+#   mysql_net:
+#     external: true

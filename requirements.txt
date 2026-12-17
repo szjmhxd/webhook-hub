@@ -1,0 +1,7 @@
+fastapi==0.115.6
+uvicorn==0.34.0
+jinja2==3.1.4
+python-multipart==0.0.20
+pymysql==1.1.1
+dbutils==3.1.0
+itsdangerous==2.2.0

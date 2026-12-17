@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# 环境配置（含敏感信息，不入库）
+.env
+
+# 本地数据 / 日志
+*.log
+*.db
+*.sqlite
+
+# IDE
+.idea/
+.vscode/
+.DS_Store
