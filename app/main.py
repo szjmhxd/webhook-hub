@@ -1,0 +1,95 @@
+"""FastAPI 应用入口。"""
+from __future__ import annotations
+
+import logging
+import time
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from .config import Settings
+from .db import Store
+
+log = logging.getLogger("webhook_hub")
+
+
+def setup_logging(level: str = "INFO") -> None:
+    logging.basicConfig(
+        level=getattr(logging, level.upper(), logging.INFO),
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+
+
+def mask_path(path: str) -> str:
+    """日志脱敏：/hook/<标题>/<token> 中的 token 替换为 ***。"""
+    if path.startswith("/hook/"):
+        parts = path.split("/")
+        # ["", "hook", title, token, ...]
+        if len(parts) >= 4 and parts[3]:
+            parts[3] = "***"
+            return "/".join(parts)
+    return path
+
+
+def create_app(settings: Settings | None = None, store: Store | None = None) -> FastAPI:
+    settings = settings or Settings.from_env()
+    setup_logging(settings.log_level)
+    db = store or Store(settings)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        try:
+            db.ensure_schema()
+            log.info("数据库表结构检查完成")
+        except Exception as exc:  # noqa: BLE001
+            log.error("启动时初始化数据库失败（服务仍会启动，数据库恢复后自动重连）: %s", exc)
+        yield
+        db.close()
+
+    app = FastAPI(
+        title="Webhook Hub",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        lifespan=lifespan,
+    )
+    app.state.settings = settings
+    app.state.store = db
+
+    # 静态文件
+    from pathlib import Path
+
+    static_dir = Path(__file__).resolve().parent / "static"
+    if static_dir.is_dir():
+        app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+
+    @app.middleware("http")
+    async def access_log(request: Request, call_next):
+        start = time.perf_counter()
+        response = await call_next(request)
+        elapsed_ms = (time.perf_counter() - start) * 1000
+        log.info(
+            "%s %s -> %s (%.1fms)",
+            request.method,
+            mask_path(request.url.path),
+            response.status_code,
+            elapsed_ms,
+        )
+        return response
+
+    @app.get("/healthz")
+    async def healthz():
+        return {"ok": True, "db": db.ping()}
+
+    @app.exception_handler(404)
+    async def not_found(request: Request, exc):  # noqa: ARG001
+        return JSONResponse(status_code=404, content={"ok": False, "error": "not found"})
+
+    return app
+
+
+# 供 `uvicorn app.main:app` 或 `python -m app` 使用；测试请调用 create_app() 注入配置
+app = create_app()
