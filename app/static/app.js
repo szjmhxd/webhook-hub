@@ -32,6 +32,26 @@
     setTimeout(function () { btn.textContent = original; }, 1500);
   });
 
+  /* 复制完整 URL（静态 Token 场景）：点击时再向服务端取 Token 并拼接，页面源码不含完整 Token */
+  document.addEventListener("click", async function (e) {
+    var btn = e.target.closest("[data-copy-url]");
+    if (!btn) return;
+    var id = btn.dataset.copyUrl;
+    var base = btn.dataset.urlBase || "";
+    var original = btn.textContent;
+    try {
+      var resp = await fetch("/admin/titles/" + id + "/reveal-token", { credentials: "same-origin" });
+      if (!resp.ok) throw new Error("http " + resp.status);
+      var data = await resp.json();
+      var url = base.replace(/\/$/, "") + "/" + data.token;
+      await navigator.clipboard.writeText(url);
+      btn.textContent = "已复制";
+    } catch (err) {
+      window.alert("复制失败，请在编辑页点击「显示当前 Token」后手动复制。");
+    }
+    setTimeout(function () { btn.textContent = original; }, 1500);
+  });
+
   /* 动态 Token 倒计时：[data-deadline="unix 秒"] */
   function formatRemain(seconds) {
     if (seconds >= 86400) return Math.floor(seconds / 86400) + " 天 " + Math.floor((seconds % 86400) / 3600) + " 小时";
@@ -67,8 +87,10 @@
     var mode = checked.value;
     var staticBox = document.getElementById("static-section");
     var dynamicBox = document.getElementById("dynamic-section");
+    var deliveryBox = document.getElementById("delivery-section");
     if (staticBox) staticBox.classList.toggle("hidden", mode !== "static");
     if (dynamicBox) dynamicBox.classList.toggle("hidden", mode !== "dynamic");
+    if (deliveryBox) deliveryBox.classList.toggle("hidden", mode === "off");
   }
   document.querySelectorAll('input[name="token_mode"]').forEach(function (input) {
     input.addEventListener("change", syncTokenSections);

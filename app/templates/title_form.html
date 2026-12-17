@@ -1,0 +1,177 @@
+{% extends "admin_base.html" %}
+{% block title %}{{ '新增标题' if mode == 'new' else '编辑标题' }} · Webhook Hub{% endblock %}
+{% block page_title %}{{ '新增标题' if mode == 'new' else '编辑标题' }}{% endblock %}
+
+{% block toolbar_actions %}
+  <a class="btn btn--plain btn--compact" href="/admin/titles">‹ 返回标题列表</a>
+{% endblock %}
+
+{% block content %}
+{% if errors %}
+<div class="notice notice--error" role="alert">
+  <div>
+    {% for e in errors %}<div>{{ e }}</div>{% endfor %}
+  </div>
+</div>
+{% endif %}
+
+<form method="post" action="{{ form_action }}" novalidate>
+  <input type="hidden" name="csrf_token" value="{{ session.csrf }}">
+
+  <p class="list-section-header">基本信息</p>
+  <section class="card">
+    <div class="field-group">
+      <label class="field-label" for="f-title">标题标识</label>
+      <input class="field field--mono" id="f-title" name="title" type="text" required
+             value="{{ values.title }}" placeholder="bettergi" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <span class="field-hint">出现在接收 URL 中（/hook/&lt;标题&gt;/…），仅字母、数字、-、_，最多 64 字符。</span>
+    </div>
+    <div class="field-group">
+      <label class="field-label" for="f-display-name">显示名 / 备注</label>
+      <input class="field" id="f-display-name" name="display_name" type="text" value="{{ values.display_name }}"
+             placeholder="如：BetterGI 每日奖励">
+    </div>
+    <div class="switch-row">
+      <div>
+        <div class="field-label" id="lbl-enabled">启用该标题</div>
+        <div class="field-hint">停用后该 URL 的请求一律返回 404，不写入数据库。</div>
+      </div>
+      <input class="switch" type="checkbox" name="enabled" value="1" aria-labelledby="lbl-enabled" {% if values.enabled %}checked{% endif %}>
+    </div>
+  </section>
+
+  <p class="list-section-header">Token 校验</p>
+  <section class="card">
+    <div class="field-group">
+      <span class="field-label" id="lbl-token-mode">校验模式</span>
+      <div class="segmented" role="radiogroup" aria-labelledby="lbl-token-mode">
+        <label><input type="radio" name="token_mode" value="off" {% if values.token_mode == 'off' %}checked{% endif %}><span>关闭校验</span></label>
+        <label><input type="radio" name="token_mode" value="static" {% if values.token_mode == 'static' %}checked{% endif %}><span>静态 Token</span></label>
+        <label><input type="radio" name="token_mode" value="dynamic" {% if values.token_mode == 'dynamic' %}checked{% endif %}><span>动态 Token</span></label>
+      </div>
+      <span class="field-hint">关闭校验时不要求携带 Token（仅建议可信局域网内使用）；静态为固定 Token；动态按下方规则实时计算。</span>
+    </div>
+  </section>
+
+  <section class="card" id="delivery-section">
+    <h2 class="t-headline mb-3">Token 传递方式</h2>
+    <div class="check-row">
+      <input type="checkbox" id="f-in-path" name="token_in_path" value="1" {% if values.token_in_path %}checked{% endif %}>
+      <label for="f-in-path">URL 路径：/hook/&lt;标题&gt;/&lt;token&gt;（适合只能填 URL 的发送端，如 BetterGI）</label>
+    </div>
+    <div class="check-row">
+      <input type="checkbox" id="f-in-header" name="token_in_header" value="1" {% if values.token_in_header %}checked{% endif %}>
+      <label for="f-in-header">请求头：X-Webhook-Token: &lt;token&gt;（适合能自定义请求头的发送端）</label>
+    </div>
+    <span class="field-hint">可同时勾选；至少勾选一项（校验模式为「关闭」时除外）。</span>
+  </section>
+
+  <section class="card" id="static-section">
+    <h2 class="t-headline mb-3">静态 Token</h2>
+    <div class="field-group">
+      <label class="field-label" for="token-input">Token 值</label>
+      <input class="field field--mono" id="token-input" name="token" type="text" autocomplete="off" spellcheck="false"
+             value="{{ values.token }}"
+             placeholder="{% if masked_current_token %}当前：{{ masked_current_token }}（留空不修改）{% else %}留空将自动生成 ≥32 位随机串{% endif %}">
+      <span class="field-hint">
+        {% if masked_current_token %}留空表示保持当前 Token 不变；输入新值或点击「生成随机 Token」即可轮换。
+        {% else %}留空会自动生成一个 ≥32 位随机 Token；也可手动填写至少 16 位。{% endif %}
+      </span>
+    </div>
+    <div class="card-actions">
+      <button class="btn btn--tinted btn--compact" type="button" id="btn-gen-token">生成随机 Token</button>
+      {% if masked_current_token %}
+      <button class="btn btn--plain btn--compact" type="button" id="btn-reveal-token" data-id="{{ row.id }}">显示当前 Token</button>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="card" id="dynamic-section">
+    <h2 class="t-headline mb-2">动态 Token 规则</h2>
+    <p class="t-footnote t-secondary mb-3">
+      默认：明文为标题，密钥为 UTC+8（Asia/Shanghai）日期 YYYYMMDD，HMAC-SHA256 小写十六进制取前 32 位；每天 00:00 自动更换。
+    </p>
+    {% if dynamic_preview %}
+    <div class="token-row">
+      <span class="field-label">当前动态 Token</span>
+      <span class="token-value" id="dyn-preview">{{ dynamic_preview.token }}</span>
+      <button class="btn btn--plain btn--compact" type="button" data-copy="#dyn-preview">复制</button>
+      <span class="t-footnote t-secondary">下次更换：<span class="countdown" data-deadline="{{ dynamic_preview.deadline }}">计算中…</span></span>
+    </div>
+    {% endif %}
+    <div class="filter-grid">
+      <div class="field-group">
+        <label class="field-label" for="f-clear-text">明文（留空 = 标题）</label>
+        <input class="field field--mono" id="f-clear-text" name="clear_text" type="text" value="{{ values.clear_text }}"
+               placeholder="{{ values.title or '标题标识' }}" autocomplete="off">
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="f-date-tz">日期时区</label>
+        <select class="field" id="f-date-tz" name="date_tz">
+          {% for tz in timezone_options %}
+          <option value="{{ tz }}" {% if values.date_tz == tz %}selected{% endif %}>{{ tz }}</option>
+          {% endfor %}
+          {% if values.date_tz not in timezone_options %}
+          <option value="{{ values.date_tz }}" selected>{{ values.date_tz }}</option>
+          {% endif %}
+        </select>
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="f-date-format">日期格式（决定更换周期）</label>
+        <select class="field" id="f-date-format" name="date_format">
+          {% for val, label in date_format_options %}
+          <option value="{{ val }}" {% if values.date_format == val %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+          {% if values.date_format not in date_format_options|map('first')|list %}
+          <option value="{{ values.date_format }}" selected>{{ values.date_format }}（当前值）</option>
+          {% endif %}
+        </select>
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="f-algorithm">加密算法</label>
+        <select class="field" id="f-algorithm" name="algorithm">
+          {% for val, label in algorithm_options %}
+          <option value="{{ val }}" {% if values.algorithm == val %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="f-token-length">输出长度</label>
+        <select class="field" id="f-token-length" name="token_length">
+          {% for val, label in token_length_options %}
+          <option value="{{ val }}" {% if values.token_length == val %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="f-window">容错窗口（周期数）</label>
+        <input class="field" id="f-window" name="window" type="number" min="0" max="10" step="1" value="{{ values.window }}">
+      </div>
+    </div>
+    <span class="field-hint">容错窗口：同时接受前后 N 个周期的 Token（默认 1，即前后各 1 天）；填 0 表示只接受当前周期。</span>
+  </section>
+
+  <p class="list-section-header">IP 黑白名单</p>
+  <section class="card">
+    <div class="field-group">
+      <span class="field-label" id="lbl-ip-policy">来源 IP 策略</span>
+      <div class="segmented" role="radiogroup" aria-labelledby="lbl-ip-policy">
+        <label><input type="radio" name="ip_policy" value="none" {% if values.ip_policy == 'none' %}checked{% endif %}><span>不限制</span></label>
+        <label><input type="radio" name="ip_policy" value="whitelist" {% if values.ip_policy == 'whitelist' %}checked{% endif %}><span>白名单</span></label>
+        <label><input type="radio" name="ip_policy" value="blacklist" {% if values.ip_policy == 'blacklist' %}checked{% endif %}><span>黑名单</span></label>
+      </div>
+      <span class="field-hint">黑名单优先拒绝；白名单仅放行名单内来源。默认信任 X-Forwarded-For / X-Real-IP 代理头（由环境变量 TRUST_PROXY_HEADERS 控制）。</span>
+    </div>
+    <div class="field-group" id="ip-list-section">
+      <label class="field-label" for="f-ip-list">IP / CIDR 列表</label>
+      <textarea class="field" id="f-ip-list" name="ip_list" rows="4" placeholder="192.168.1.0/24&#10;10.0.0.5">{{ values.ip_list }}</textarea>
+      <span class="field-hint">每行一个 IP 或 CIDR 网段，也可用逗号分隔。例如 192.168.1.0/24 或 192.168.1.50。</span>
+    </div>
+  </section>
+
+  <div class="card-actions">
+    <button class="btn btn--prominent" type="submit">保存标题</button>
+    <a class="btn btn--plain" href="/admin/titles">取消</a>
+  </div>
+</form>
+{% endblock %}

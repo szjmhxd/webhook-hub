@@ -1,0 +1,253 @@
+from __future__ import annotations
+
+import re
+
+from fastapi.testclient import TestClient
+
+from app.config import Settings
+from app.main import create_app
+from app.security import compute_dynamic_token
+from app.timeutil import now_tz
+
+SECRET = "s" * 32
+PASSWORD = "admin-pass-123"
+
+
+class FakeTitleStore:
+    def __init__(self, titles=None):
+        self.titles = list(titles or [])
+        self._next_id = max([t["id"] for t in self.titles], default=0) + 1
+
+    def ensure_schema(self):
+        pass
+
+    def close(self):
+        pass
+
+    def ping(self):
+        return True
+
+    def list_titles(self):
+        return [dict(t) for t in self.titles]
+
+    def get_title_by_id(self, title_id):
+        for t in self.titles:
+            if t["id"] == title_id:
+                return dict(t)
+        return None
+
+    def create_title(self, data):
+        row = dict(data)
+        row["id"] = self._next_id
+        self._next_id += 1
+        self.titles.append(row)
+        return row["id"]
+
+    def update_title(self, title_id, data):
+        for i, t in enumerate(self.titles):
+            if t["id"] == title_id:
+                new = dict(data)
+                new["id"] = title_id
+                self.titles[i] = new
+                return
+
+    def delete_title(self, title_id):
+        self.titles = [t for t in self.titles if t["id"] != title_id]
+
+
+def make_client(titles=None):
+    settings = Settings(admin_password=PASSWORD, admin_username="admin", session_secret=SECRET)
+    store = FakeTitleStore(titles)
+    app = create_app(settings, store)
+    return TestClient(app), store
+
+
+def login(client):
+    resp = client.post("/admin/login", data={"username": "admin", "password": PASSWORD}, follow_redirects=False)
+    assert resp.status_code == 303
+
+
+def csrf_from(html: str) -> str:
+    return re.search(r'name="csrf_token" value="([^"]+)"', html).group(1)
+
+
+def create_static_title(client, **overrides):
+    page = client.get("/admin/titles/new")
+    data = {
+        "csrf_token": csrf_from(page.text),
+        "title": "bettergi",
+        "display_name": "BetterGI 每日奖励",
+        "enabled": "1",
+        "token_mode": "static",
+        "token": "",
+        "token_in_path": "1",
+        "token_in_header": "0",
+        "ip_policy": "none",
+        "ip_list": "",
+    }
+    data.update(overrides)
+    return client.post("/admin/titles/new", data=data, follow_redirects=False)
+
+
+def test_titles_require_login():
+    client, _ = make_client()
+    resp = client.get("/admin/titles", follow_redirects=False)
+    assert resp.status_code == 303
+    assert resp.headers["location"].startswith("/admin/login")
+
+
+def test_create_static_title_auto_generates_token():
+    client, store = make_client()
+    login(client)
+    resp = create_static_title(client)
+    assert resp.status_code == 303
+    assert resp.headers["location"] == "/admin/titles?notice=created"
+    assert len(store.titles) == 1
+    row = store.titles[0]
+    assert row["title"] == "bettergi"
+    assert row["token_mode"] == "static"
+    assert len(row["token"]) >= 32
+    assert row["enabled"] is True
+    # 列表页出现脱敏 Token 与脱敏 URL，完整 Token 不出现在页面源码中
+    page = client.get("/admin/titles")
+    assert "BetterGI 每日奖励" in page.text
+    assert row["token"][:4] in page.text and row["token"] not in page.text
+    assert f"/hook/bettergi/{row['token'][:4]}" in page.text
+    assert f'data-copy-url="{row["id"]}"' in page.text
+
+
+def test_create_duplicate_or_invalid_title_rejected():
+    client, store = make_client(titles=[{"id": 1, "title": "bettergi", "display_name": "", "enabled": True,
+                                          "token_mode": "static", "token": "x" * 40, "token_in_path": True,
+                                          "token_in_header": False, "ip_policy": "none", "ip_list": None,
+                                          "dynamic_rule": None}])
+    login(client)
+    dup = create_static_title(client)
+    assert dup.status_code == 400
+    assert "已存在" in dup.text
+    bad = create_static_title(client, title="空间/不允许")
+    assert bad.status_code == 400
+    assert "只能包含字母" in bad.text
+    assert len(store.titles) == 1
+
+
+def test_static_token_validation_and_delivery_required():
+    client, _ = make_client()
+    login(client)
+    short = create_static_title(client, token="short")
+    assert short.status_code == 400
+    assert "至少 16 位" in short.text
+    no_delivery = create_static_title(client, token="", token_in_path="", token_in_header="")
+    assert no_delivery.status_code == 400
+    assert "传递方式" in no_delivery.text
+
+
+def test_ip_policy_validation():
+    client, _ = make_client()
+    login(client)
+    empty_whitelist = create_static_title(client, ip_policy="whitelist", ip_list="")
+    assert empty_whitelist.status_code == 400
+    assert "白名单" in empty_whitelist.text
+    bad_ip = create_static_title(client, ip_policy="whitelist", ip_list="192.168.1.0/24\nnot-an-ip")
+    assert bad_ip.status_code == 400
+    assert "not-an-ip" in bad_ip.text
+
+
+def test_create_dynamic_title_and_preview_matches_rule():
+    client, store = make_client()
+    login(client)
+    resp = create_static_title(
+        client,
+        token_mode="dynamic",
+        token="",
+        token_in_path="0",
+        token_in_header="1",
+        algorithm="HMAC-SHA256",
+        token_length="32",
+        window="0",
+        date_tz="Asia/Shanghai",
+        date_format="YYYYMMDD",
+    )
+    assert resp.status_code == 303
+    row = store.titles[0]
+    assert row["token_mode"] == "dynamic"
+    assert row["token"] is None
+    assert row["dynamic_rule"]["algorithm"] == "HMAC-SHA256"
+    assert row["token_in_header"] is True and row["token_in_path"] is False
+
+    page = client.get("/admin/titles")
+    expected = compute_dynamic_token("bettergi", row["dynamic_rule"], now_tz())
+    assert expected in page.text
+    # 只允许请求头传 Token 时，URL 里不带 token
+    assert "/hook/bettergi" in page.text
+    assert f"/hook/bettergi/{expected}" not in page.text
+
+
+def test_edit_keeps_token_when_blank_and_rotates_when_provided():
+    client, store = make_client(titles=[{"id": 1, "title": "bettergi", "display_name": "", "enabled": True,
+                                          "token_mode": "static", "token": "a" * 40, "token_in_path": True,
+                                          "token_in_header": False, "ip_policy": "none", "ip_list": None,
+                                          "dynamic_rule": None}])
+    login(client)
+    edit = client.get("/admin/titles/1/edit")
+    assert edit.status_code == 200
+    assert "a" * 40 not in edit.text  # 默认脱敏
+    assert "aaaa••••••••aaaa" in edit.text
+
+    keep = client.post("/admin/titles/1/edit", data={
+        "csrf_token": csrf_from(edit.text), "title": "bettergi", "display_name": "新名字", "enabled": "1",
+        "token_mode": "static", "token": "", "token_in_path": "1", "ip_policy": "none",
+    }, follow_redirects=False)
+    assert keep.status_code == 303
+    assert store.titles[0]["token"] == "a" * 40
+    assert store.titles[0]["display_name"] == "新名字"
+
+    rotated = client.post("/admin/titles/1/edit", data={
+        "csrf_token": csrf_from(edit.text), "title": "bettergi", "display_name": "新名字", "enabled": "1",
+        "token_mode": "static", "token": "b" * 40, "token_in_path": "1", "ip_policy": "none",
+    }, follow_redirects=False)
+    assert rotated.status_code == 303
+    assert store.titles[0]["token"] == "b" * 40
+
+
+def test_reveal_token_and_generate_token_api():
+    client, _ = make_client(titles=[{"id": 1, "title": "bettergi", "display_name": "", "enabled": True,
+                                       "token_mode": "static", "token": "a" * 40, "token_in_path": True,
+                                       "token_in_header": False, "ip_policy": "none", "ip_list": None,
+                                       "dynamic_rule": None}])
+    # 未登录 401
+    assert client.get("/admin/titles/generate-token").status_code == 401
+    assert client.get("/admin/titles/1/reveal-token").status_code == 401
+    login(client)
+    gen = client.get("/admin/titles/generate-token")
+    assert gen.status_code == 200 and len(gen.json()["token"]) >= 32
+    reveal = client.get("/admin/titles/1/reveal-token")
+    assert reveal.status_code == 200 and reveal.json()["token"] == "a" * 40
+
+
+def test_toggle_and_delete_title():
+    client, store = make_client(titles=[{"id": 1, "title": "bettergi", "display_name": "", "enabled": True,
+                                          "token_mode": "static", "token": "a" * 40, "token_in_path": True,
+                                          "token_in_header": False, "ip_policy": "none", "ip_list": None,
+                                          "dynamic_rule": None}])
+    login(client)
+    page = client.get("/admin/titles")
+    csrf = csrf_from(page.text)
+    toggled = client.post("/admin/titles/1/toggle", data={"csrf_token": csrf}, follow_redirects=False)
+    assert toggled.status_code == 303
+    assert store.titles[0]["enabled"] is False
+
+    bad = client.post("/admin/titles/1/delete", data={"csrf_token": "bad"})
+    assert bad.status_code == 403
+
+    deleted = client.post("/admin/titles/1/delete", data={"csrf_token": csrf}, follow_redirects=False)
+    assert deleted.status_code == 303
+    assert store.titles == []
+
+
+def test_off_mode_needs_no_delivery_method():
+    client, store = make_client()
+    login(client)
+    resp = create_static_title(client, token_mode="off", token="", token_in_path="", token_in_header="")
+    assert resp.status_code == 303
+    assert store.titles[0]["token_mode"] == "off"

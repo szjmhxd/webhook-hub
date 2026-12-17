@@ -3,14 +3,22 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from datetime import datetime, timedelta
 from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from ..ip_policy import resolve_client_ip
-from ..timeutil import now_naive, today_4am_naive
+from ..ip_policy import resolve_client_ip, validate_ip_list
+from ..security import (
+    compute_dynamic_token,
+    generate_static_token,
+    mask_token,
+    next_change,
+    normalize_dynamic_rule,
+)
+from ..timeutil import now_naive, now_tz, today_4am_naive
 from ..web import templates
 from ..web_auth import (
     COOKIE_NAME,
@@ -280,3 +288,389 @@ async def cleanup_now(request: Request, csrf_token: str = Form("")):
         return RedirectResponse(url="/admin", status_code=303)
     log.info("管理后台手动清理过期消息 %s 条（保留 %s 天）", deleted, settings.retention_days)
     return RedirectResponse(url=f"/admin?notice=cleaned&count={deleted}", status_code=303)
+
+
+# ---------- 标题管理 ----------
+TITLE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+TOKEN_MODES = ("off", "static", "dynamic")
+IP_POLICIES = ("none", "whitelist", "blacklist")
+TIMEZONE_OPTIONS = ["Asia/Shanghai", "UTC", "Asia/Tokyo", "Asia/Singapore", "Europe/London", "America/New_York"]
+DATE_FORMAT_OPTIONS = [
+    ("YYYYMMDD", "YYYYMMDD（默认，每天更换）"),
+    ("YYYY-MM-DD", "YYYY-MM-DD（每天更换）"),
+    ("YYYYMMDDHH", "YYYYMMDDHH（每小时更换）"),
+    ("YYYYMMDDHHmm", "YYYYMMDDHHmm（每分钟更换）"),
+]
+ALGORITHM_OPTIONS = [("HMAC-SHA256", "HMAC-SHA256（默认）"), ("HMAC-SHA1", "HMAC-SHA1")]
+TOKEN_LENGTH_OPTIONS = [("32", "32 位（默认）"), ("64", "64 位（完整）")]
+
+
+def _enrich_title(row: dict, base_url: str, now: datetime) -> dict:
+    """为页面补充展示字段：接收 URL、当前动态 Token、下次更换时间戳等。"""
+    item = dict(row)
+    mode = row.get("token_mode") or "static"
+    item["token_mode_label"] = {"off": "校验关闭", "static": "静态 Token", "dynamic": "动态 Token"}.get(mode, mode)
+    item["ip_policy_label"] = {"none": "不限 IP", "whitelist": "IP 白名单", "blacklist": "IP 黑名单"}.get(
+        row.get("ip_policy") or "none", "不限 IP"
+    )
+    current_token = None
+    deadline = None
+    if mode == "dynamic":
+        rule = normalize_dynamic_rule(row.get("dynamic_rule"), row["title"])
+        item["rule"] = rule
+        current_token = compute_dynamic_token(row["title"], rule, now)
+        _, seconds = next_change(rule, row["title"], now)
+        deadline = int(now.timestamp()) + seconds
+    elif mode == "static":
+        current_token = row.get("token") or ""
+    item["current_token"] = current_token
+    item["masked_token"] = mask_token(row.get("token")) if mode == "static" else ""
+    base_path = f"/hook/{row['title']}"
+    item["plain_url"] = base_url + base_path
+    if mode == "off" or not row.get("token_in_path"):
+        item["path_url"] = item["plain_url"]
+        item["masked_path_url"] = item["plain_url"]
+    elif mode == "static":
+        # 静态 Token 默认脱敏：URL 输入框只显示首尾各 4 位；完整 URL 通过「复制完整 URL」按钮在浏览器端拼出
+        masked = mask_token(current_token)
+        item["path_url"] = f"{base_url}{base_path}/{masked}"
+        item["masked_path_url"] = item["path_url"]
+    else:
+        item["path_url"] = f"{base_url}{base_path}/{current_token}"
+        item["masked_path_url"] = item["path_url"]
+    item["deadline"] = deadline
+    return item
+
+
+def _base_url(request: Request) -> str:
+    return str(request.base_url).rstrip("/")
+
+
+def _form_values(row: dict | None, defaults: dict | None = None) -> dict:
+    """把数据库行转换成表单回填用的字典。"""
+    dv = defaults or {}
+    row = row or {}
+    rule = normalize_dynamic_rule(row.get("dynamic_rule"), row.get("title") or dv.get("title") or "")
+    values = {
+        "title": dv.get("title", row.get("title", "")),
+        "display_name": dv.get("display_name", row.get("display_name") or ""),
+        "enabled": dv.get("enabled", bool(row.get("enabled", True))),
+        "token_mode": dv.get("token_mode", row.get("token_mode") or "static"),
+        "token": dv.get("token", ""),
+        "token_in_path": dv.get("token_in_path", bool(row.get("token_in_path", True))),
+        "token_in_header": dv.get("token_in_header", bool(row.get("token_in_header", False))),
+        "ip_policy": dv.get("ip_policy", row.get("ip_policy") or "none"),
+        "ip_list": dv.get("ip_list", row.get("ip_list") or ""),
+        "clear_text": dv.get("clear_text", rule["clear_text"] if row else ""),
+        "date_tz": dv.get("date_tz", rule["date_tz"]),
+        "date_format": dv.get("date_format", rule["date_format"]),
+        "algorithm": dv.get("algorithm", rule["algorithm"]),
+        "token_length": str(dv.get("token_length", rule["token_length"])),
+        "window": str(dv.get("window", rule["window"])),
+    }
+    return values
+
+
+def _render_title_form(
+    request: Request,
+    session: dict,
+    *,
+    mode: str,
+    row: dict | None,
+    values: dict,
+    errors: list[str] | None = None,
+    status_code: int = 200,
+):
+    now = now_tz()
+    dynamic_preview = None
+    if row and values.get("token_mode") == "dynamic":
+        rule = normalize_dynamic_rule(row.get("dynamic_rule"), row["title"])
+        _, seconds = next_change(rule, row["title"], now)
+        dynamic_preview = {
+            "token": compute_dynamic_token(row["title"], rule, now),
+            "deadline": int(now.timestamp()) + seconds,
+        }
+    context = {
+        "active": "titles",
+        "session": session,
+        "notice": None,
+        "error": None,
+        "errors": errors or [],
+        "mode": mode,
+        "row": row,
+        "values": values,
+        "form_action": "/admin/titles/new" if mode == "new" else f"/admin/titles/{row['id']}/edit",
+        "dynamic_preview": dynamic_preview,
+        "timezone_options": TIMEZONE_OPTIONS,
+        "date_format_options": DATE_FORMAT_OPTIONS,
+        "algorithm_options": ALGORITHM_OPTIONS,
+        "token_length_options": TOKEN_LENGTH_OPTIONS,
+        "masked_current_token": mask_token(row.get("token")) if row and row.get("token") else "",
+    }
+    return templates.TemplateResponse(request, "title_form.html", context, status_code=status_code)
+
+
+def _parse_and_validate_title(
+    form, existing: dict | None, all_titles: list[dict]
+) -> tuple[dict, list[str]]:
+    errors: list[str] = []
+    title = str(form.get("title") or "").strip()
+    display_name = str(form.get("display_name") or "").strip()
+    enabled = form.get("enabled") in ("1", "on", "true")
+    token_mode = str(form.get("token_mode") or "static").strip()
+    token_input = str(form.get("token") or "").strip()
+    token_in_path = form.get("token_in_path") in ("1", "on", "true")
+    token_in_header = form.get("token_in_header") in ("1", "on", "true")
+    ip_policy = str(form.get("ip_policy") or "none").strip()
+    ip_list = str(form.get("ip_list") or "").strip()
+
+    if not TITLE_RE.match(title):
+        errors.append("标题标识只能包含字母、数字、- 和 _，长度 1~64。")
+    elif any(t["title"] == title and (not existing or t["id"] != existing["id"]) for t in all_titles):
+        errors.append(f"标题「{title}」已存在，请换一个标识。")
+
+    if token_mode not in TOKEN_MODES:
+        errors.append("Token 校验模式无效。")
+    if token_mode != "off" and not (token_in_path or token_in_header):
+        errors.append("请至少选择一种 Token 传递方式（URL 路径或请求头）。")
+
+    token = None
+    if token_mode == "static":
+        if existing and existing.get("token_mode") == "static" and not token_input:
+            token = existing.get("token")  # 留空表示不修改
+        elif not token_input:
+            token = generate_static_token()  # 新建留空自动生成
+        else:
+            if len(token_input) < 16:
+                errors.append("静态 Token 至少 16 位，建议点击「生成随机 Token」。")
+            token = token_input
+
+    if ip_policy not in IP_POLICIES:
+        errors.append("IP 策略无效。")
+    if ip_policy in ("whitelist", "blacklist"):
+        bad = validate_ip_list(ip_list)
+        if bad:
+            errors.append("IP 名单中有无法识别的条目：" + "、".join(bad[:5]))
+        if ip_policy == "whitelist" and not ip_list:
+            errors.append("白名单至少填写一个 IP 或 CIDR 网段。")
+
+    rule = normalize_dynamic_rule(
+        {
+            "clear_text": form.get("clear_text") or "",
+            "date_tz": form.get("date_tz") or "Asia/Shanghai",
+            "date_format": form.get("date_format") or "YYYYMMDD",
+            "algorithm": form.get("algorithm") or "HMAC-SHA256",
+            "token_length": form.get("token_length") or "32",
+            "window": form.get("window") or "1",
+        },
+        title or "title",
+    )
+
+    data = {
+        "title": title,
+        "display_name": display_name,
+        "enabled": enabled,
+        "token_mode": token_mode,
+        "token": token if token_mode == "static" else None,
+        "token_in_path": token_in_path,
+        "token_in_header": token_in_header,
+        "ip_policy": ip_policy,
+        "ip_list": ip_list if ip_policy != "none" else "",
+        "dynamic_rule": rule if token_mode == "dynamic" else None,
+    }
+    return data, errors
+
+
+@router.get("/admin/titles", response_class=HTMLResponse)
+async def titles_page(request: Request, notice: str = "", error: str = ""):
+    session = _session(request)
+    if not session:
+        return _login_redirect(request)
+    store = request.app.state.store
+    error_text = error or None
+    rows: list[dict] = []
+    try:
+        rows = store.list_titles()
+    except Exception as exc:  # noqa: BLE001
+        log.error("读取标题列表失败: %s", exc)
+        error_text = "数据库暂时不可用，请稍后重试。"
+    base_url = _base_url(request)
+    now = now_tz()
+    titles = [_enrich_title(row, base_url, now) for row in rows]
+    return templates.TemplateResponse(
+        request,
+        "titles.html",
+        {
+            "active": "titles",
+            "session": session,
+            "notice": NOTICES.get(notice),
+            "error": error_text,
+            "titles": titles,
+        },
+    )
+
+
+@router.get("/admin/titles/generate-token")
+async def generate_token_api(request: Request):
+    session = _session(request)
+    if not session:
+        return JSONResponse(status_code=401, content={"ok": False, "error": "unauthorized"})
+    return {"ok": True, "token": generate_static_token()}
+
+
+@router.get("/admin/titles/new", response_class=HTMLResponse)
+async def title_new_page(request: Request):
+    session = _session(request)
+    if not session:
+        return _login_redirect(request)
+    values = _form_values(None)
+    return _render_title_form(request, session, mode="new", row=None, values=values)
+
+
+@router.post("/admin/titles/new", response_class=HTMLResponse)
+async def title_new_submit(request: Request):
+    session = _session(request)
+    if not session:
+        return _login_redirect(request)
+    form = await request.form()
+    if not verify_csrf(session, str(form.get("csrf_token") or "")):
+        return _forbidden_page()
+    store = request.app.state.store
+    try:
+        all_titles = store.list_titles()
+    except Exception as exc:  # noqa: BLE001
+        log.error("读取标题失败: %s", exc)
+        all_titles = []
+    data, errors = _parse_and_validate_title(form, None, all_titles)
+    values = _submitted_values(form)
+    if errors:
+        return _render_title_form(request, session, mode="new", row=None, values=values, errors=errors, status_code=400)
+    try:
+        store.create_title(data)
+    except Exception as exc:  # noqa: BLE001
+        log.error("创建标题失败: %s", exc)
+        return _render_title_form(
+            request, session, mode="new", row=None, values=values, errors=["保存失败：数据库暂时不可用，请稍后重试。"], status_code=503
+        )
+    log.info("管理后台创建标题 %s（操作人 %s）", data["title"], session.get("u"))
+    return RedirectResponse(url="/admin/titles?notice=created", status_code=303)
+
+
+@router.get("/admin/titles/{title_id}/edit", response_class=HTMLResponse)
+async def title_edit_page(request: Request, title_id: int):
+    session = _session(request)
+    if not session:
+        return _login_redirect(request)
+    store = request.app.state.store
+    try:
+        row = store.get_title_by_id(title_id)
+    except Exception as exc:  # noqa: BLE001
+        log.error("读取标题 %s 失败: %s", title_id, exc)
+        return RedirectResponse(url="/admin/titles", status_code=303)
+    if not row:
+        return RedirectResponse(url="/admin/titles", status_code=303)
+    return _render_title_form(request, session, mode="edit", row=row, values=_form_values(row))
+
+
+@router.post("/admin/titles/{title_id}/edit", response_class=HTMLResponse)
+async def title_edit_submit(request: Request, title_id: int):
+    session = _session(request)
+    if not session:
+        return _login_redirect(request)
+    form = await request.form()
+    if not verify_csrf(session, str(form.get("csrf_token") or "")):
+        return _forbidden_page()
+    store = request.app.state.store
+    try:
+        existing = store.get_title_by_id(title_id)
+        all_titles = store.list_titles()
+    except Exception as exc:  # noqa: BLE001
+        log.error("读取标题 %s 失败: %s", title_id, exc)
+        return RedirectResponse(url="/admin/titles", status_code=303)
+    if not existing:
+        return RedirectResponse(url="/admin/titles", status_code=303)
+    data, errors = _parse_and_validate_title(form, existing, all_titles)
+    values = _submitted_values(form)
+    if errors:
+        return _render_title_form(request, session, mode="edit", row=existing, values=values, errors=errors, status_code=400)
+    try:
+        store.update_title(title_id, data)
+    except Exception as exc:  # noqa: BLE001
+        log.error("更新标题 %s 失败: %s", title_id, exc)
+        return _render_title_form(
+            request, session, mode="edit", row=existing, values=values, errors=["保存失败：数据库暂时不可用，请稍后重试。"], status_code=503
+        )
+    log.info("管理后台更新标题 %s（操作人 %s）", data["title"], session.get("u"))
+    return RedirectResponse(url="/admin/titles?notice=saved", status_code=303)
+
+
+@router.post("/admin/titles/{title_id}/delete")
+async def title_delete(request: Request, title_id: int, csrf_token: str = Form("")):
+    session = _session(request)
+    if not session:
+        return _login_redirect(request)
+    if not verify_csrf(session, csrf_token):
+        return _forbidden_page()
+    store = request.app.state.store
+    try:
+        row = store.get_title_by_id(title_id)
+        store.delete_title(title_id)
+    except Exception as exc:  # noqa: BLE001
+        log.error("删除标题 %s 失败: %s", title_id, exc)
+        return RedirectResponse(url="/admin/titles", status_code=303)
+    log.info("管理后台删除标题 %s（操作人 %s）", row["title"] if row else title_id, session.get("u"))
+    return RedirectResponse(url="/admin/titles?notice=title_deleted", status_code=303)
+
+
+@router.post("/admin/titles/{title_id}/toggle")
+async def title_toggle(request: Request, title_id: int, csrf_token: str = Form("")):
+    session = _session(request)
+    if not session:
+        return _login_redirect(request)
+    if not verify_csrf(session, csrf_token):
+        return _forbidden_page()
+    store = request.app.state.store
+    try:
+        row = store.get_title_by_id(title_id)
+        if row:
+            data = dict(row)
+            data["enabled"] = not bool(row.get("enabled"))
+            store.update_title(title_id, data)
+    except Exception as exc:  # noqa: BLE001
+        log.error("切换标题 %s 状态失败: %s", title_id, exc)
+    return RedirectResponse(url="/admin/titles?notice=saved", status_code=303)
+
+
+@router.get("/admin/titles/{title_id}/reveal-token")
+async def reveal_token_api(request: Request, title_id: int):
+    session = _session(request)
+    if not session:
+        return JSONResponse(status_code=401, content={"ok": False, "error": "unauthorized"})
+    store = request.app.state.store
+    try:
+        row = store.get_title_by_id(title_id)
+    except Exception:  # noqa: BLE001
+        row = None
+    if not row or not row.get("token"):
+        return JSONResponse(status_code=404, content={"ok": False, "error": "no static token"})
+    return {"ok": True, "token": row["token"]}
+
+
+def _submitted_values(form) -> dict:
+    return {
+        "title": str(form.get("title") or "").strip(),
+        "display_name": str(form.get("display_name") or "").strip(),
+        "enabled": form.get("enabled") in ("1", "on", "true"),
+        "token_mode": str(form.get("token_mode") or "static"),
+        "token": str(form.get("token") or "").strip(),
+        "token_in_path": form.get("token_in_path") in ("1", "on", "true"),
+        "token_in_header": form.get("token_in_header") in ("1", "on", "true"),
+        "ip_policy": str(form.get("ip_policy") or "none"),
+        "ip_list": str(form.get("ip_list") or "").strip(),
+        "clear_text": str(form.get("clear_text") or "").strip(),
+        "date_tz": str(form.get("date_tz") or "Asia/Shanghai"),
+        "date_format": str(form.get("date_format") or "YYYYMMDD"),
+        "algorithm": str(form.get("algorithm") or "HMAC-SHA256"),
+        "token_length": str(form.get("token_length") or "32"),
+        "window": str(form.get("window") or "1"),
+    }

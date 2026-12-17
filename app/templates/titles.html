@@ -1,0 +1,88 @@
+{% extends "admin_base.html" %}
+{% block title %}标题管理 · Webhook Hub{% endblock %}
+{% block page_title %}标题管理{% endblock %}
+
+{% block toolbar_actions %}
+  <a class="btn btn--prominent btn--compact" href="/admin/titles/new">新增标题</a>
+{% endblock %}
+
+{% block content %}
+{% if not titles and not error %}
+  <div class="card empty-state">
+    <h2 class="t-title-3">还没有任何标题</h2>
+    <p class="t-subhead t-secondary">每个标题对应一个接收入口：独立配置 Token、动态规则与 IP 黑白名单。</p>
+    <a class="btn btn--prominent" href="/admin/titles/new">新建第一个标题</a>
+  </div>
+{% endif %}
+
+{% for t in titles %}
+<section class="card" aria-label="标题 {{ t.title }}">
+  <div class="title-card-head">
+    <div class="title-card-name">
+      <h2 class="t-headline">{{ t.display_name or t.title }}</h2>
+      <span class="t-footnote t-secondary mono">{{ t.title }}</span>
+    </div>
+    <div class="gap-2">
+      <span class="badge {% if t.enabled %}badge--success{% else %}badge--muted{% endif %}">
+        <span class="badge-dot" aria-hidden="true"></span>{{ '已启用' if t.enabled else '已停用' }}
+      </span>
+      <span class="badge">{{ t.token_mode_label }}</span>
+      <span class="badge">{{ t.ip_policy_label }}</span>
+    </div>
+  </div>
+
+  <div class="field-group">
+    <label class="field-label" for="url-{{ t.id }}">接收 URL</label>
+    <div class="url-row">
+      <input class="field field--mono" id="url-{{ t.id }}" type="text" readonly value="{{ t.path_url }}">
+      {% if t.token_mode == 'static' and t.token_in_path %}
+      <button class="btn btn--tinted btn--compact" type="button"
+              data-copy-url="{{ t.id }}" data-url-base="{{ t.plain_url }}">复制完整 URL</button>
+      {% else %}
+      <button class="btn btn--tinted btn--compact" type="button" data-copy="#url-{{ t.id }}">复制</button>
+      {% endif %}
+    </div>
+    {% if t.token_mode == 'static' and t.token_in_path %}
+    <span class="field-hint">静态 Token 已脱敏显示；点击「复制完整 URL」可复制含完整 Token 的地址（需已登录）。</span>
+    {% elif t.token_in_header and t.token_mode != 'off' %}
+    <span class="field-hint">也可 POST 到 <span class="mono">{{ t.plain_url }}</span>，把 Token 放在请求头 <span class="mono">X-Webhook-Token</span>。</span>
+    {% elif t.token_in_header and t.token_mode == 'off' %}
+    <span class="field-hint">校验已关闭，无需携带 Token。</span>
+    {% endif %}
+  </div>
+
+  {% if t.token_mode == 'dynamic' %}
+  <div class="token-row">
+    <span class="field-label">当前动态 Token</span>
+    <span class="token-value" id="dyn-{{ t.id }}">{{ t.current_token }}</span>
+    <button class="btn btn--plain btn--compact" type="button" data-copy="#dyn-{{ t.id }}">复制</button>
+    <span class="t-footnote t-secondary">下次更换：<span class="countdown" data-deadline="{{ t.deadline }}" data-auto-reload="1">计算中…</span></span>
+  </div>
+  <p class="t-footnote t-secondary mb-3">
+    规则：明文 <span class="mono">{{ t.rule.clear_text }}</span> · 密钥 <span class="mono">{{ t.rule.date_format }}</span>（{{ t.rule.date_tz }}）· {{ t.rule.algorithm }} · {{ t.rule.token_length }} 位 · 容错 ±{{ t.rule.window }} 周期
+  </p>
+  {% elif t.token_mode == 'static' %}
+  <div class="token-row">
+    <span class="field-label">静态 Token</span>
+    <span class="t-subhead mono">{{ t.masked_token }}</span>
+    <span class="t-footnote t-secondary">进入编辑页可显示完整值或轮换</span>
+  </div>
+  {% else %}
+  <p class="t-footnote t-secondary mb-3">校验已关闭：请求只按 URL 中的标题与 IP 策略放行，无需携带 Token。</p>
+  {% endif %}
+
+  <div class="card-actions">
+    <a class="btn btn--tinted btn--compact" href="/admin/titles/{{ t.id }}/edit">编辑</a>
+    <form method="post" action="/admin/titles/{{ t.id }}/toggle" class="inline-form">
+      <input type="hidden" name="csrf_token" value="{{ session.csrf }}">
+      <button class="btn btn--plain btn--compact" type="submit">{{ '停用' if t.enabled else '启用' }}</button>
+    </form>
+    <form method="post" action="/admin/titles/{{ t.id }}/delete" class="inline-form"
+          data-confirm="删除标题「{{ t.title }}」后，该 URL 将立即失效（已收到的消息保留）。确定删除？">
+      <input type="hidden" name="csrf_token" value="{{ session.csrf }}">
+      <button class="btn btn--destructive btn--compact" type="submit">删除</button>
+    </form>
+  </div>
+</section>
+{% endfor %}
+{% endblock %}
