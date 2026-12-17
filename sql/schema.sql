@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS titles (
   ip_policy       ENUM('none','whitelist','blacklist') NOT NULL DEFAULT 'none' COMMENT 'IP 策略',
   ip_list         TEXT NULL COMMENT 'IP/CIDR 列表，逗号或换行分隔',
   dynamic_rule    JSON NULL COMMENT '动态 Token 规则：clear_text/date_tz/date_format/algorithm/token_length/window',
+  retention_days  INT NULL DEFAULT NULL COMMENT '消息保留天数：NULL=跟随全局 RETENTION_DAYS，0=永久保留，>0=单独天数',
   created_at      DATETIME NOT NULL,
   updated_at      DATETIME NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

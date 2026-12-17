@@ -286,7 +286,7 @@ async def cleanup_now(request: Request, csrf_token: str = Form("")):
     except Exception as exc:  # noqa: BLE001
         log.error("清理过期消息失败: %s", exc)
         return RedirectResponse(url="/admin", status_code=303)
-    log.info("管理后台手动清理过期消息 %s 条（保留 %s 天）", deleted, settings.retention_days)
+    log.info("管理后台手动清理过期消息 %s 条（按标题保留规则，未单独设置的保留 %s 天）", deleted, settings.retention_days)
     return RedirectResponse(url=f"/admin?notice=cleaned&count={deleted}", status_code=303)
 
 
@@ -305,7 +305,7 @@ ALGORITHM_OPTIONS = [("HMAC-SHA256", "HMAC-SHA256（默认）"), ("HMAC-SHA1", "
 TOKEN_LENGTH_OPTIONS = [("32", "32 位（默认）"), ("64", "64 位（完整）")]
 
 
-def _enrich_title(row: dict, base_url: str, now: datetime) -> dict:
+def _enrich_title(row: dict, base_url: str, now: datetime, global_retention_days: int = 30) -> dict:
     """为页面补充展示字段：接收 URL、当前动态 Token、下次更换时间戳等。"""
     item = dict(row)
     mode = row.get("token_mode") or "static"
@@ -313,6 +313,13 @@ def _enrich_title(row: dict, base_url: str, now: datetime) -> dict:
     item["ip_policy_label"] = {"none": "不限 IP", "whitelist": "IP 白名单", "blacklist": "IP 黑名单"}.get(
         row.get("ip_policy") or "none", "不限 IP"
     )
+    retention = row.get("retention_days")
+    if retention is None:
+        item["retention_label"] = f"保留：全局 {global_retention_days} 天"
+    elif int(retention) <= 0:
+        item["retention_label"] = "保留：永久"
+    else:
+        item["retention_label"] = f"保留：{int(retention)} 天"
     current_token = None
     deadline = None
     if mode == "dynamic":
@@ -351,6 +358,19 @@ def _form_values(row: dict | None, defaults: dict | None = None) -> dict:
     dv = defaults or {}
     row = row or {}
     rule = normalize_dynamic_rule(row.get("dynamic_rule"), row.get("title") or dv.get("title") or "")
+    retention = row.get("retention_days")
+    if "retention_mode" in dv:
+        retention_mode = dv["retention_mode"]
+    elif retention is None:
+        retention_mode = "global"
+    elif int(retention) <= 0:
+        retention_mode = "forever"
+    else:
+        retention_mode = "custom"
+    retention_days_value = dv.get(
+        "retention_days",
+        str(int(retention)) if retention not in (None, 0) else "30",
+    )
     values = {
         "title": dv.get("title", row.get("title", "")),
         "display_name": dv.get("display_name", row.get("display_name") or ""),
@@ -367,6 +387,8 @@ def _form_values(row: dict | None, defaults: dict | None = None) -> dict:
         "algorithm": dv.get("algorithm", rule["algorithm"]),
         "token_length": str(dv.get("token_length", rule["token_length"])),
         "window": str(dv.get("window", rule["window"])),
+        "retention_mode": retention_mode,
+        "retention_days": str(retention_days_value),
     }
     return values
 
@@ -423,6 +445,9 @@ def _parse_and_validate_title(
     token_in_header = form.get("token_in_header") in ("1", "on", "true")
     ip_policy = str(form.get("ip_policy") or "none").strip()
     ip_list = str(form.get("ip_list") or "").strip()
+    retention_mode = str(form.get("retention_mode") or "global").strip()
+    retention_input = str(form.get("retention_days") or "").strip()
+    retention_days: int | None = None
 
     if not TITLE_RE.match(title):
         errors.append("标题标识只能包含字母、数字、- 和 _，长度 1~64。")
@@ -454,6 +479,20 @@ def _parse_and_validate_title(
         if ip_policy == "whitelist" and not ip_list:
             errors.append("白名单至少填写一个 IP 或 CIDR 网段。")
 
+    if retention_mode == "forever":
+        retention_days = 0
+    elif retention_mode == "custom":
+        try:
+            days_int = int(retention_input)
+        except ValueError:
+            days_int = -1
+        if days_int < 1 or days_int > 3650:
+            errors.append("消息保留天数需为 1~3650 的整数。")
+        else:
+            retention_days = days_int
+    elif retention_mode != "global":
+        errors.append("消息保留策略无效。")
+
     rule = normalize_dynamic_rule(
         {
             "clear_text": form.get("clear_text") or "",
@@ -477,6 +516,7 @@ def _parse_and_validate_title(
         "ip_policy": ip_policy,
         "ip_list": ip_list if ip_policy != "none" else "",
         "dynamic_rule": rule if token_mode == "dynamic" else None,
+        "retention_days": retention_days,
     }
     return data, errors
 
@@ -494,9 +534,10 @@ async def titles_page(request: Request, notice: str = "", error: str = ""):
     except Exception as exc:  # noqa: BLE001
         log.error("读取标题列表失败: %s", exc)
         error_text = "数据库暂时不可用，请稍后重试。"
+    settings = request.app.state.settings
     base_url = _base_url(request)
     now = now_tz()
-    titles = [_enrich_title(row, base_url, now) for row in rows]
+    titles = [_enrich_title(row, base_url, now, settings.retention_days) for row in rows]
     return templates.TemplateResponse(
         request,
         "titles.html",
@@ -673,4 +714,6 @@ def _submitted_values(form) -> dict:
         "algorithm": str(form.get("algorithm") or "HMAC-SHA256"),
         "token_length": str(form.get("token_length") or "32"),
         "window": str(form.get("window") or "1"),
+        "retention_mode": str(form.get("retention_mode") or "global"),
+        "retention_days": str(form.get("retention_days") or ""),
     }

@@ -109,6 +109,18 @@
   });
   syncIpSection();
 
+  /* 消息保留策略切换：仅「自定义天数」时显示天数输入框 */
+  function syncRetentionSection() {
+    var checked = document.querySelector('input[name="retention_mode"]:checked');
+    if (!checked) return;
+    var box = document.getElementById("retention-days-section");
+    if (box) box.classList.toggle("hidden", checked.value !== "custom");
+  }
+  document.querySelectorAll('input[name="retention_mode"]').forEach(function (input) {
+    input.addEventListener("change", syncRetentionSection);
+  });
+  syncRetentionSection();
+
   /* 生成随机静态 Token */
   var genBtn = document.getElementById("btn-gen-token");
   if (genBtn) {

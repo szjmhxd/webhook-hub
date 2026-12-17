@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import logging
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -30,7 +30,36 @@ TITLE_FIELDS = (
     "ip_policy",
     "ip_list",
     "dynamic_rule",
+    "retention_days",
 )
+
+
+def compute_cleanup_plan(
+    title_rows: list[dict[str, Any]],
+    global_days: int,
+    now: datetime,
+) -> tuple[list[tuple[str, datetime]], datetime, list[str]]:
+    """按标题级保留设置计算清理计划。
+
+    返回 (单独规则 [(来源, 截止时间)], 全局截止时间, 永久保留的来源列表)。
+    retention_days 为 None 的来源走全局；0 永久保留；>0 单独计算。
+    """
+    custom: list[tuple[str, datetime]] = []
+    permanent: list[str] = []
+    for row in title_rows:
+        days = row.get("retention_days")
+        title = row.get("title")
+        if not title or days is None:
+            continue
+        try:
+            days_int = int(days)
+        except (TypeError, ValueError):
+            continue
+        if days_int <= 0:
+            permanent.append(title)
+        else:
+            custom.append((title, now - timedelta(days=days_int)))
+    return custom, now - timedelta(days=global_days), permanent
 
 
 def _normalize_title(row: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -49,6 +78,8 @@ def _normalize_title(row: dict[str, Any] | None) -> dict[str, Any] | None:
             item["dynamic_rule"] = None
     elif rule is None:
         item["dynamic_rule"] = None
+    retention = item.get("retention_days")
+    item["retention_days"] = int(retention) if retention is not None else None
     return item
 
 
@@ -126,6 +157,14 @@ class Store:
             with conn.cursor() as cur:
                 for stmt in statements:
                     cur.execute(stmt)
+                # 旧库升级：为已存在的 titles 表补 retention_days 列
+                cur.execute("SHOW COLUMNS FROM titles LIKE 'retention_days'")
+                if not cur.fetchone():
+                    cur.execute(
+                        "ALTER TABLE titles ADD COLUMN retention_days INT NULL DEFAULT NULL "
+                        "COMMENT '消息保留天数：NULL=跟随全局 RETENTION_DAYS，0=永久保留，>0=单独天数' "
+                        "AFTER dynamic_rule"
+                    )
 
     # ---------- 标题（titles） ----------
     def list_titles(self) -> list[dict[str, Any]]:
@@ -157,8 +196,8 @@ class Store:
                     INSERT INTO titles
                       (title, display_name, enabled, token_mode, token,
                        token_in_path, token_in_header, ip_policy, ip_list, dynamic_rule,
-                       created_at, updated_at)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                       retention_days, created_at, updated_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     (
                         data["title"],
@@ -171,6 +210,7 @@ class Store:
                         data.get("ip_policy", "none"),
                         data.get("ip_list") or None,
                         rule_json,
+                        data.get("retention_days"),
                         now,
                         now,
                     ),
@@ -188,7 +228,7 @@ class Store:
                     UPDATE titles SET
                       title = %s, display_name = %s, enabled = %s, token_mode = %s, token = %s,
                       token_in_path = %s, token_in_header = %s, ip_policy = %s, ip_list = %s,
-                      dynamic_rule = %s, updated_at = %s
+                      dynamic_rule = %s, retention_days = %s, updated_at = %s
                     WHERE id = %s
                     """,
                     (
@@ -202,6 +242,7 @@ class Store:
                         data.get("ip_policy", "none"),
                         data.get("ip_list") or None,
                         rule_json,
+                        data.get("retention_days"),
                         now,
                         title_id,
                     ),
@@ -339,10 +380,38 @@ class Store:
                 return int(cur.rowcount)
 
     def cleanup_expired(self, retention_days: int, now: datetime | None = None) -> int:
-        from datetime import timedelta
+        """按全局 + 标题级保留规则清理过期消息，返回删除条数。
 
-        cutoff = (now or datetime.now()) - timedelta(days=retention_days)
-        return self.delete_messages_before(cutoff)
+        - 标题 retention_days 为 NULL：跟随全局 retention_days
+        - 标题 retention_days = 0：永久保留，不清理
+        - 标题 retention_days > 0：按该标题单独的天数清理
+        - 找不到对应标题的消息（如标题已删除）：按全局 retention_days 清理
+        """
+        base_now = now or now_naive()
+        with self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT title, retention_days FROM titles")
+                title_rows = list(cur.fetchall())
+                custom, global_cutoff, permanent = compute_cleanup_plan(title_rows, retention_days, base_now)
+                deleted = 0
+                for source, cutoff in custom:
+                    cur.execute(
+                        "DELETE FROM messages WHERE source = %s AND received_at < %s",
+                        (source, cutoff),
+                    )
+                    deleted += int(cur.rowcount)
+                # 有单独规则或永久保留的来源不参与全局清理
+                protected = [source for source, _ in custom] + permanent
+                if protected:
+                    placeholders = ", ".join(["%s"] * len(protected))
+                    cur.execute(
+                        f"DELETE FROM messages WHERE source NOT IN ({placeholders}) AND received_at < %s",
+                        [*protected, global_cutoff],
+                    )
+                else:
+                    cur.execute("DELETE FROM messages WHERE received_at < %s", (global_cutoff,))
+                deleted += int(cur.rowcount)
+                return deleted
 
     def ping(self) -> bool:
         try:

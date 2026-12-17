@@ -4,7 +4,7 @@
 
 {% block toolbar_actions %}
   <form method="post" action="/admin/cleanup" class="inline-form"
-        data-confirm="将清理 {{ retention_days }} 天前的消息，删除后无法恢复。确定继续？">
+        data-confirm="将按各标题的保留规则清理过期消息（未单独设置的保留 {{ retention_days }} 天），删除后无法恢复。确定继续？">
     <input type="hidden" name="csrf_token" value="{{ session.csrf }}">
     <button class="btn btn--tinted btn--compact" type="submit">清理过期消息</button>
   </form>

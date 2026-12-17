@@ -251,3 +251,60 @@ def test_off_mode_needs_no_delivery_method():
     resp = create_static_title(client, token_mode="off", token="", token_in_path="", token_in_header="")
     assert resp.status_code == 303
     assert store.titles[0]["token_mode"] == "off"
+
+
+def test_title_retention_per_title_settings():
+    client, store = make_client()
+    login(client)
+
+    # 默认跟随全局 → retention_days 为 None
+    resp = create_static_title(client, title="global-one")
+    assert resp.status_code == 303
+    assert store.titles[0]["retention_days"] is None
+    page = client.get("/admin/titles")
+    assert "保留：全局 30 天" in page.text
+
+    # 自定义 7 天
+    resp = create_static_title(client, title="custom-one", retention_mode="custom", retention_days="7")
+    assert resp.status_code == 303
+    assert store.titles[1]["retention_days"] == 7
+    assert "保留：7 天" in client.get("/admin/titles").text
+
+    # 永久保留 → 0
+    resp = create_static_title(client, title="forever-one", retention_mode="forever", retention_days="")
+    assert resp.status_code == 303
+    assert store.titles[2]["retention_days"] == 0
+    assert "保留：永久" in client.get("/admin/titles").text
+
+    # 非法天数
+    bad = create_static_title(client, title="bad-days", retention_mode="custom", retention_days="0")
+    assert bad.status_code == 400
+    assert "1~3650" in bad.text
+    bad2 = create_static_title(client, title="bad-days", retention_mode="custom", retention_days="abc")
+    assert bad2.status_code == 400
+    assert "1~3650" in bad2.text
+    assert len(store.titles) == 3
+
+    # 编辑页回填：custom 选中且天数正确
+    edit_page = client.get(f"/admin/titles/{store.titles[1]['id']}/edit")
+    assert edit_page.status_code == 200
+    assert 'value="custom" checked' in edit_page.text
+    assert 'value="7"' in edit_page.text
+    # 编辑为永久保留
+    updated = client.post(
+        f"/admin/titles/{store.titles[1]['id']}/edit",
+        data={
+            "csrf_token": csrf_from(edit_page.text),
+            "title": "custom-one",
+            "display_name": "",
+            "enabled": "1",
+            "token_mode": "off",
+            "token_in_path": "",
+            "token_in_header": "",
+            "ip_policy": "none",
+            "retention_mode": "forever",
+        },
+        follow_redirects=False,
+    )
+    assert updated.status_code == 303
+    assert store.titles[1]["retention_days"] == 0

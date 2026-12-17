@@ -169,6 +169,25 @@
     </div>
   </section>
 
+  <p class="list-section-header">消息保留</p>
+  <section class="card">
+    <div class="field-group">
+      <span class="field-label" id="lbl-retention-mode">定时清理规则</span>
+      <div class="segmented" role="radiogroup" aria-labelledby="lbl-retention-mode">
+        <label><input type="radio" name="retention_mode" value="global" {% if values.retention_mode == 'global' %}checked{% endif %}><span>跟随全局</span></label>
+        <label><input type="radio" name="retention_mode" value="custom" {% if values.retention_mode == 'custom' %}checked{% endif %}><span>自定义天数</span></label>
+        <label><input type="radio" name="retention_mode" value="forever" {% if values.retention_mode == 'forever' %}checked{% endif %}><span>永久保留</span></label>
+      </div>
+      <span class="field-hint">只影响该标题收到的消息；定时清理每小时检查一次，也可在「消息」页手动触发。</span>
+    </div>
+    <div class="field-group" id="retention-days-section">
+      <label class="field-label" for="f-retention-days">保留天数</label>
+      <input class="field" id="f-retention-days" name="retention_days" type="number" min="1" max="3650" step="1"
+             value="{{ values.retention_days }}">
+      <span class="field-hint">1~3650 天；超过该天数的消息会被自动删除。「跟随全局」时使用部署配置的 RETENTION_DAYS。</span>
+    </div>
+  </section>
+
   <div class="card-actions">
     <button class="btn btn--prominent" type="submit">保存标题</button>
     <a class="btn btn--plain" href="/admin/titles">取消</a>
