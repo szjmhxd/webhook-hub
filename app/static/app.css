@@ -592,6 +592,25 @@ textarea.field { min-height: 112px; resize: vertical; font-family: var(--font-mo
 }
 .countdown { font-variant-numeric: tabular-nums; }
 
+/* ---------- 消息刷新条 ---------- */
+.refresh-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  margin-bottom: var(--space-4);
+}
+.refresh-left { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+.refresh-left .btn svg { width: 18px; height: 18px; }
+.refresh-controls { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+.refresh-switch { display: inline-flex; align-items: center; gap: var(--space-2); min-height: 44px; cursor: pointer; }
+.refresh-interval { display: inline-flex; align-items: center; gap: var(--space-2); }
+.refresh-status { min-width: 8.5em; }
+.field--compact { min-height: 36px; padding: 4px var(--space-3); font-size: var(--text-subhead); border-radius: var(--radius-sm); }
+.field--auto { width: auto; }
+.field:disabled { opacity: 0.5; cursor: not-allowed; }
+
 /* ---------- 分页 ---------- */
 .pagination {
   display: flex;

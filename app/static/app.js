@@ -142,4 +142,89 @@
       }
     });
   }
+
+  /* 消息列表：自动定时刷新（频率可调，偏好存 localStorage；编辑筛选时不打断） */
+  var autoRefresh = document.getElementById("auto-refresh");
+  var intervalSelect = document.getElementById("refresh-interval");
+  var refreshStatus = document.getElementById("refresh-status");
+  var refreshedAt = document.getElementById("refreshed-at");
+  if (autoRefresh && intervalSelect) {
+    var KEY_ON = "wh.autoRefresh";
+    var KEY_SEC = "wh.refreshInterval";
+    var refreshTimer = null;
+    var nextRefreshAt = 0;
+    var filterForm = document.querySelector("[data-filter-form]");
+    var filterDirty = false;
+
+    if (refreshedAt) {
+      refreshedAt.textContent = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+    }
+    function storeGet(key) {
+      try { return localStorage.getItem(key); } catch (e) { return null; }
+    }
+    function storeSet(key, value) {
+      try { localStorage.setItem(key, value); } catch (e) {}
+    }
+    function refreshSeconds() {
+      return Math.max(5, parseInt(intervalSelect.value, 10) || 10);
+    }
+    function filterEditing() {
+      var active = document.activeElement;
+      if (filterForm && active && filterForm.contains(active) && active.matches("input, select, textarea")) {
+        return true;
+      }
+      return filterDirty;
+    }
+    function renderRefreshStatus() {
+      if (!refreshStatus) return;
+      if (!autoRefresh.checked) {
+        refreshStatus.textContent = "已关闭";
+      } else if (document.hidden) {
+        refreshStatus.textContent = "标签页不可见，已暂停";
+      } else if (filterEditing()) {
+        refreshStatus.textContent = "编辑筛选时暂停刷新";
+      } else {
+        var remain = Math.max(0, Math.ceil((nextRefreshAt - Date.now()) / 1000));
+        refreshStatus.textContent = "下次刷新 " + remain + " 秒后";
+      }
+    }
+    function scheduleRefresh() {
+      clearTimeout(refreshTimer);
+      intervalSelect.disabled = !autoRefresh.checked;
+      if (autoRefresh.checked) nextRefreshAt = Date.now() + refreshSeconds() * 1000;
+      renderRefreshStatus();
+      if (!autoRefresh.checked) return;
+      refreshTimer = setTimeout(function () {
+        if (document.hidden || filterEditing()) {
+          scheduleRefresh();
+          return;
+        }
+        window.location.reload();
+      }, refreshSeconds() * 1000);
+    }
+
+    // 读取上次偏好（默认：开启，每 10 秒）
+    var savedOn = storeGet(KEY_ON);
+    autoRefresh.checked = savedOn === null ? true : savedOn === "1";
+    var savedSec = storeGet(KEY_SEC);
+    if (savedSec && intervalSelect.querySelector('option[value="' + savedSec + '"]')) {
+      intervalSelect.value = savedSec;
+    }
+    if (filterForm) {
+      filterForm.addEventListener("input", function () { filterDirty = true; renderRefreshStatus(); });
+      filterForm.addEventListener("change", function () { filterDirty = true; renderRefreshStatus(); });
+      filterForm.addEventListener("submit", function () { filterDirty = false; });
+    }
+    autoRefresh.addEventListener("change", function () {
+      storeSet(KEY_ON, autoRefresh.checked ? "1" : "0");
+      scheduleRefresh();
+    });
+    intervalSelect.addEventListener("change", function () {
+      storeSet(KEY_SEC, String(refreshSeconds()));
+      scheduleRefresh();
+    });
+    document.addEventListener("visibilitychange", scheduleRefresh);
+    scheduleRefresh();
+    setInterval(renderRefreshStatus, 1000);
+  }
 })();

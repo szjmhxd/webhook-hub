@@ -172,6 +172,24 @@ def test_cleanup_endpoint():
     assert len(store.messages) == 1
 
 
+def test_messages_page_has_refresh_and_auto_refresh_controls():
+    client, _ = make_client(messages=sample_messages())
+    login(client)
+    page = client.get("/admin", params={"keyword": "已领取"})
+    assert page.status_code == 200
+    assert 'id="auto-refresh"' in page.text
+    assert 'id="refresh-interval"' in page.text
+    # 频率选项齐全，默认 10 秒
+    for value in ("5", "10", "30", "60", "300"):
+        assert f'value="{value}"' in page.text
+    assert 'value="10" selected' in page.text
+    # 手动刷新链接保留当前筛选条件
+    assert 'href="/admin?keyword=' in page.text
+    # 自动刷新控件在无消息时也显示（等待新消息）
+    empty_page = client.get("/admin", params={"keyword": "不存在的关键字"})
+    assert 'id="auto-refresh"' in empty_page.text
+
+
 def test_logout_clears_session():
     client, _ = make_client()
     login(client)
