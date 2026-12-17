@@ -1,23 +1,52 @@
 services:
   webhook-hub:
-    build: .
-    image: webhook-hub:latest
+    # 生产镜像由 GitHub Actions 构建并推送到 GHCR（私有包），watchtower 自动拉新
+    image: ghcr.io/szjmhxd/webhook-hub:latest
     container_name: webhook-hub
     restart: unless-stopped
     env_file: .env
     environment:
       - TZ=Asia/Shanghai
     ports:
-      - "${HOST_PORT:-8787}:${APP_PORT:-8787}"
+      - "8787:8787"
     extra_hosts:
       # 让容器内可用 host.docker.internal 访问宿主机上的 MySQL
       - "host.docker.internal:host-gateway"
+    labels:
+      # watchtower 只认带这个 label 的容器，不碰服务器上的其他服务
+      com.centurylinklabs.watchtower.enable: "true"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8787/api/health', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     # 如果 MySQL 在另一个 Docker 网络中，取消下面注释并改成实际网络名：
     # networks:
     #   - default
     #   - mysql_net
-    # volumes:
-    #   - ./logs:/app/logs
+
+  watchtower:
+    image: containrrr/watchtower:latest
+    container_name: webhook-hub-watchtower
+    restart: unless-stopped
+    environment:
+      - TZ=Asia/Shanghai
+      # 新版 Docker daemon 最低 API 1.44，watchtower 1.7.1 默认 1.25 会崩溃循环
+      - DOCKER_API_VERSION=1.44
+      - WATCHTOWER_CLEANUP=true          # 更新后清理旧镜像
+      - WATCHTOWER_POLL_INTERVAL=300     # 5 分钟轮询一次
+      - WATCHTOWER_LABEL_ENABLE=true     # 只处理带 watchtower.enable label 的容器
+      - WATCHTOWER_TIMEOUT=30s
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # 拉取 GHCR 私有包的登录凭据（先 docker login ghcr.io；挂载前用 ls -ld 确认是文件而非目录）
+      - /root/.docker/config.json:/root/.docker/config.json:ro
 
 # networks:
 #   mysql_net:
