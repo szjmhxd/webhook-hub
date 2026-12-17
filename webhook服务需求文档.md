@@ -161,6 +161,7 @@ CREATE TABLE titles (
 ### FR-5 数据保留与清理
 
 - 支持配置保留天数（默认建议 30 天），定时或查询时清理过期数据。
+- 保留规则按标题独立设置（每个「会话/来源」单独配置）：跟随全局 / 自定义 N 天 / 永久保留；未单独设置的标题与已删除标题的残留消息按全局天数清理，定时清理与手动清理使用同一套规则。
 - 每日奖励判断所需的当天数据必须可靠保留（至少覆盖 4 点日界前一天的余量）。
 
 ### FR-6 查询接口（供青龙脚本）
@@ -268,4 +269,6 @@ CREATE TABLE titles (
 - 青龙脚本：`qinglong/check_daily_reward.py`（本地副本 `E:\learn\青龙\daily-reward-check\check_daily_reward_ql.py`）。
 - 管理后台页面使用 apple-design-skill 构建，对比度已通过 `scripts/contrast.mjs` 校验。
 - 自动更新（v1.4）：参考 <https://szjmhxd.github.io/posts/b7f3c9d2/> —— GitHub Actions（`.github/workflows/build-and-push.yml`）在 push main / tag v* 时用 buildx 构建镜像并推送 GHCR（`ghcr.io/szjmhxd/webhook-hub`，标签 `latest` / `main` / 裸短 commit，2026-12-18 首次构建成功，当前包因仓库公开而匿名可拉取），构建参数 `BUILD_VERSION=<短commit>` 注入镜像，`/api/health`（与 `/healthz` 同）返回 `{"ok":true,"version":"<短commit>","db":true}`，管理页与登录页页脚同步显示版本；NAS 上 `docker-compose.yml` 运行 `ghcr.io/szjmhxd/webhook-hub:latest` + `containrrr/watchtower`（`WATCHTOWER_LABEL_ENABLE=true` + 容器 label `com.centurylinklabs.watchtower.enable=true`，`WATCHTOWER_POLL_INTERVAL=300`、`WATCHTOWER_CLEANUP=true`、`DOCKER_API_VERSION=1.44`；compose 中保留了私有包凭据挂载的注释备用），并带 `/api/health` healthcheck 与 json-file 日志轮转。仓库 Workflow 默认权限已设为 Read and write。日常更新流程：`git push` → Actions 约 1 分钟构建 → 最多 5 分钟 watchtower 自动拉新重启，`curl /api/health` 看 version 变化验证；手动触发 `docker exec webhook-hub-watchtower /watchtower --run-once`。
+- 消息列表刷新（v1.5）：消息页支持手动刷新（保留筛选条件）与自动定时刷新，频率 5 秒 / 10 秒 / 30 秒 / 1 分钟 / 5 分钟可调，偏好保存在浏览器 localStorage；编辑筛选或标签页不可见时自动暂停。
+- 标题级消息保留（v1.5）：`titles.retention_days`（NULL=跟随全局，0=永久保留，>0=单独天数；旧库启动时自动 ALTER TABLE 补列），标题编辑页新增「消息保留」分段选择，标题列表展示保留徽章；定时清理与手动「清理过期消息」均按该规则执行，标题删除后其残留消息回退按全局天数清理。
 - 待 NAS 部署后确认：反向代理/HTTPS、MySQL 实际连接信息、BetterGI 真实推送样本关键字校准、NAS 上 watchtower 自动拉取重启实测。

@@ -14,7 +14,7 @@
   - IP 黑白名单：单 IP 与 CIDR 网段；黑名单优先拒绝；默认信任 `X-Forwarded-For` 第一跳 / `X-Real-IP` / TCP 直连 IP
 - **Web 管理后台**（账号密码登录 + CSRF 保护）：消息分页列表、按来源/时间/关键字筛选、「今天 4 点后」等快捷范围、手动刷新与自动定时刷新（5 秒 / 10 秒 / 30 秒 / 1 分钟 / 5 分钟可调，偏好记在浏览器本地；编辑筛选或标签页不可见时自动暂停）、详情查看、删除、清理过期消息；标题管理（新增/编辑/停用/删除、脱敏展示 Token、动态 Token 倒计时）。
 - **只读查询 API**：`GET /api/messages`（供青龙定时脚本使用，也可用只读 MySQL 账号直连）。
-- **自动清理**：按 `RETENTION_DAYS`（默认 30 天）定时清理过期消息。
+- **自动清理**：每个标题可单独设置消息保留天数（跟随全局默认 30 天 / 自定义 1~3650 天 / 永久保留）；后台每小时检查一次，也可在「消息」页手动触发；标题删除后的残留消息按全局天数清理。
 - **日志脱敏**：访问日志中 `/hook/<标题>/<token>` 的 token 显示为 `***`；静态 Token 不在页面与日志中明文回显。
 
 ## 目录结构
@@ -34,7 +34,7 @@ app/
   static/            app.css / app.js
 sql/schema.sql       表结构（启动时也会自动 CREATE TABLE IF NOT EXISTS）
 qinglong/            青龙每日奖励检查脚本
-tests/               pytest 自动化测试（44 项）
+tests/               pytest 自动化测试（47 项）
 ```
 
 ## 快速开始（NAS / Docker）
@@ -121,7 +121,7 @@ curl -s http://127.0.0.1:8787/api/health   # version 变为新短 commit 即上�
 | `READ_API_TOKEN` | 空 | 青龙只读 API 的 token；留空则 `/api/messages` 返回 503 |
 | `MAX_BODY_MB` | `2` | body 大小上限（MB，1~5） |
 | `TRUST_PROXY_HEADERS` | `true` | 是否信任 `X-Forwarded-For` / `X-Real-IP`（局域网有代理时保持 true） |
-| `RETENTION_DAYS` | `30` | 消息保留天数 |
+| `RETENTION_DAYS` | `30` | 默认保留天数（未单独设置保留规则的标题/已删除标题的残留消息使用） |
 | `CLEANUP_INTERVAL_SECONDS` | `3600` | 过期清理检查间隔（秒） |
 
 ## 使用流程
@@ -209,7 +209,7 @@ curl "http://<NAS IP>:8787/api/messages?source=bettergi&since=2026-12-18T04:00:0
 ```bash
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
-.venv\Scripts\python.exe -m pytest -q        # 44 passed
+.venv\Scripts\python.exe -m pytest -q        # 47 passed
 ```
 
 本地不带 `.env` 也可直接运行 `python -m app` 查看 `/healthz` 与登录页（数据库不可用时接口会明确报错，恢复后自动重连）。
