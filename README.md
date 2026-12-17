@@ -1,17 +1,192 @@
 # Webhook Hub
 
-自建 Webhook 接收服务：接收任意来源的 HTTP 通知，Token / IP 黑白名单 / 动态 Token 按标题独立校验，原样落库 MySQL，并提供 Web 管理页面与只读查询 API。
+自建 Webhook 接收服务：接收任意来源的 HTTP 通知，按「标题」独立校验 Token（关闭 / 静态 / 动态）与 IP 黑白名单，原样落库 MySQL，并提供 Web 管理页面与只读查询 API。
 
 需求文档：[webhook服务需求文档.md](./webhook服务需求文档.md)
 
+## 功能
+
+- **Webhook 接收**：`POST /hook/<标题>` 或 `POST /hook/<标题>/<token>`，任意 JSON / 表单 / 纯文本 body 原样保存；超过大小上限返回 413；写库失败返回 5xx。
+- **标题级独立配置**（Web 页面管理，保存即生效，无需改代码/重启）：
+  - Token 校验模式：`关闭` / `静态`（≥32 位随机串，可生成/轮换）/ `动态`
+  - Token 传递方式：URL 路径 / `X-Webhook-Token` 请求头（可同时允许）
+  - 动态 Token 规则：默认 **HMAC-SHA256(密钥 = UTC+8 日期 YYYYMMDD, 明文 = 标题)**，小写十六进制取前 32 位，每天 00:00（Asia/Shanghai）更换；可按标题配置明文、时区、日期格式（天/小时/分钟）、算法、输出长度、容错窗口
+  - IP 黑白名单：单 IP 与 CIDR 网段；黑名单优先拒绝；默认信任 `X-Forwarded-For` 第一跳 / `X-Real-IP` / TCP 直连 IP
+- **Web 管理后台**（账号密码登录 + CSRF 保护）：消息分页列表、按来源/时间/关键字筛选、「今天 4 点后」等快捷范围、详情查看、删除、清理过期消息；标题管理（新增/编辑/停用/删除、脱敏展示 Token、动态 Token 倒计时）。
+- **只读查询 API**：`GET /api/messages`（供青龙定时脚本使用，也可用只读 MySQL 账号直连）。
+- **自动清理**：按 `RETENTION_DAYS`（默认 30 天）定时清理过期消息。
+- **日志脱敏**：访问日志中 `/hook/<标题>/<token>` 的 token 显示为 `***`；静态 Token 不在页面与日志中明文回显。
+
+## 目录结构
+
+```
+app/
+  main.py            FastAPI 入口、访问日志脱敏、定时清理
+  config.py          环境变量配置
+  db.py              MySQL 连接池与数据访问（messages / titles）
+  security.py        静态/动态 Token 计算与校验
+  ip_policy.py       IP 黑白名单与客户端 IP 解析
+  web_auth.py        管理后台会话 Cookie、CSRF
+  routes/hook.py     POST /hook/...
+  routes/admin.py    /admin 管理后台
+  routes/api.py      GET /api/messages
+  templates/         Jinja2 页面（Apple HIG 风格）
+  static/            app.css / app.js
+sql/schema.sql       表结构（启动时也会自动 CREATE TABLE IF NOT EXISTS）
+qinglong/            青龙每日奖励检查脚本
+tests/               pytest 自动化测试（39 项）
+```
+
 ## 快速开始（NAS / Docker）
+
+### 1. 准备 MySQL（在 NAS 的 MySQL 容器中执行）
+
+```sql
+CREATE DATABASE IF NOT EXISTS webhook_hub DEFAULT CHARSET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER IF NOT EXISTS 'webhook_app'@'%' IDENTIFIED BY '替换为强密码';
+GRANT SELECT, INSERT, UPDATE, DELETE ON webhook_hub.* TO 'webhook_app'@'%';
+-- 青龙直连 MySQL 时用的只读账号（可选）
+CREATE USER IF NOT EXISTS 'webhook_ro'@'%' IDENTIFIED BY '替换为只读密码';
+GRANT SELECT ON webhook_hub.messages TO 'webhook_ro'@'%';
+FLUSH PRIVILEGES;
+```
+
+### 2. 配置 `.env`
 
 ```bash
 cp .env.example .env
-# 编辑 .env：MySQL 连接、管理员账号密码、SESSION_SECRET、READ_API_TOKEN
-docker compose up -d --build
 ```
 
-首次启动会自动创建 `messages`、`titles` 两张表（需要库已存在，或给账号 CREATE 权限）。也可手动执行 `sql/schema.sql`。
+必填项：`MYSQL_HOST`、`MYSQL_USER`、`MYSQL_PASSWORD`、`MYSQL_DATABASE`、`ADMIN_PASSWORD`、`SESSION_SECRET`（用 `openssl rand -hex 32` 生成）。  
+如果 Webhook Hub 与 MySQL 在同一 Docker 网络，把 `MYSQL_HOST` 改成 MySQL 容器名，并在 `docker-compose.yml` 里放开 `networks` 注释加入该网络；若 MySQL 在宿主机上，用默认 `host.docker.internal`。
 
-详细部署、配置、青龙接入说明见下文（持续补充）。
+### 3. 启动
+
+```bash
+docker compose up -d --build
+docker compose logs -f webhook-hub
+```
+
+启动后：
+- 健康检查：`http://<NAS IP>:8787/healthz`
+- 管理后台：`http://<NAS IP>:8787/admin`（用 `ADMIN_USERNAME` / `ADMIN_PASSWORD` 登录）
+
+## 配置项（环境变量）
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `HOST_PORT` | `8787` | 宿主机映射端口（compose） |
+| `APP_PORT` | `8787` | 容器内监听端口 |
+| `LOG_LEVEL` | `INFO` | 日志级别 |
+| `MYSQL_HOST` | `host.docker.internal` | MySQL 地址 |
+| `MYSQL_PORT` | `3306` | MySQL 端口 |
+| `MYSQL_USER` | `webhook_app` | MySQL 账号（需该库 SELECT/INSERT/UPDATE/DELETE） |
+| `MYSQL_PASSWORD` | — | MySQL 密码（必填） |
+| `MYSQL_DATABASE` | `webhook_hub` | 数据库名 |
+| `ADMIN_USERNAME` | `admin` | 管理后台账号 |
+| `ADMIN_PASSWORD` | — | 管理后台密码（必填） |
+| `SESSION_SECRET` | — | 会话 Cookie 签名密钥（必填，≥16 位随机串） |
+| `SESSION_MAX_AGE` | `43200` | 登录会话有效期（秒） |
+| `READ_API_TOKEN` | 空 | 青龙只读 API 的 token；留空则 `/api/messages` 返回 503 |
+| `MAX_BODY_MB` | `2` | body 大小上限（MB，1~5） |
+| `TRUST_PROXY_HEADERS` | `true` | 是否信任 `X-Forwarded-For` / `X-Real-IP`（局域网有代理时保持 true） |
+| `RETENTION_DAYS` | `30` | 消息保留天数 |
+| `CLEANUP_INTERVAL_SECONDS` | `3600` | 过期清理检查间隔（秒） |
+
+## 使用流程
+
+### 1. 新建标题
+
+登录后台 →「标题管理」→「新增标题」。例如标题 `bettergi`，静态 Token 留空自动生成：
+
+- 接收 URL：`http://<NAS IP>:8787/hook/bettergi/<token>`
+- 列表页静态 Token 默认脱敏，点「复制完整 URL」即可复制真实地址。
+
+### 2. BetterGI 全局通知设置
+
+把 Webhook 地址填为上面的接收 URL（`POST` 即可，body 原样保存）。发送一条测试通知后，在后台「消息」页应能看到记录，中文无乱码。
+
+### 3. 测试收一条消息（curl）
+
+```bash
+# 静态 Token：路径方式
+curl -X POST "http://<NAS IP>:8787/hook/bettergi/<token>" \
+  -H "Content-Type: application/json" \
+  -d '{"title":"每日奖励","msg":"已领取","tag":"[daily.reward]"}'
+
+# 请求头方式
+curl -X POST "http://<NAS IP>:8787/hook/bettergi" \
+  -H "X-Webhook-Token: <token>" -H "Content-Type: application/json" -d '{"a":1}'
+```
+
+返回：正确 `200 {"ok":true}`；Token 错误/缺失 `401`；IP 被拒 `403`；标题不存在或已停用 `404`；body 超限 `413`。
+
+### 4. 动态 Token（可选）
+
+默认规则示例（Python）：
+
+```python
+import hashlib, hmac
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+title = "bettergi"
+date_key = datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y%m%d")
+token = hmac.new(date_key.encode(), title.encode(), hashlib.sha256).hexdigest()[:32]
+# 请求：POST http://<NAS IP>:8787/hook/bettergi/<token>
+```
+
+后台「标题管理」会显示当前动态 Token 与下次更换倒计时，可直接复制。
+
+### 5. 只读查询 API
+
+```bash
+curl "http://<NAS IP>:8787/api/messages?source=bettergi&since=2026-12-18T04:00:00&keyword=已领取&token=<READ_API_TOKEN>"
+```
+
+返回 `{"ok":true,"count":N,"items":[{id,source,received_at,method,content_type,remote_ip,body,text_content}]}`。`token` 也可放请求头 `X-Read-Token` 或 `Authorization: Bearer <token>`；`limit` 默认 100，最大 500。
+
+## 青龙每日奖励检查
+
+脚本：`qinglong/check_daily_reward.py`（已同步到 `E:\learn\青龙\daily-reward-check\check_daily_reward_ql.py`）。
+
+- Cron：`0 9 * * *`（每天 9 点，Asia/Shanghai）。
+- 业务日界：今日 04:00 至脚本运行时刻；来源 `bettergi`，内容同时包含 `daily.reward` 与 `已领取`。
+- 有记录 → 日志「已有记录，无需提醒」，不发邮件；无记录 → 发送未领取提醒；脚本异常 → 发送失败告警邮件并打印堆栈。
+
+### 青龙环境变量
+
+| 变量 | 必填 | 默认 | 说明 |
+|---|---|---|---|
+| `WEBHOOK_DATA_MODE` | 否 | `api` | `api`（HTTP 只读 API）或 `mysql`（直连 MySQL，需 `pip3 install pymysql`） |
+| `WEBHOOK_API_BASE` | api 模式 | `http://host.docker.internal:8787` | Webhook Hub 地址 |
+| `WEBHOOK_READ_TOKEN` | api 模式 | — | 与 Webhook Hub 的 `READ_API_TOKEN` 一致 |
+| `WEBHOOK_MYSQL_HOST/PORT/USER/PASSWORD/DATABASE` | mysql 模式 | 端口 3306 / 库 `webhook_hub` | 只读账号（`webhook_ro`） |
+| `WEBHOOK_SOURCE` | 否 | `bettergi` | 来源标题 |
+| `WEBHOOK_KEYWORD_DAILY` | 否 | `daily.reward` | 关键字 1（同时匹配 `[daily.reward]`） |
+| `WEBHOOK_KEYWORD_CLAIMED` | 否 | `已领取` | 关键字 2 |
+| `XXXTUI_SMTP_SERVER` / `XXXTUI_SMTP_PORT` | 否 | `smtp.163.com` / `465` | SMTP 配置 |
+| `XXXTUI_MAIL_USER` / `XXXTUI_MAIL_PASS` | 是（密码） | 发件人默认 `zlzzz122@163.com` | 发件邮箱与授权码（**仓库内不保存授权码**，本地青龙脚本保留了原默认值） |
+| `XXXTUI_MAIL_TO` | 否 | `1554764876@qq.com` | 收件人，逗号分隔 |
+| `XXXTUI_MAIL_FROMNAME` | 否 | `1panel-ali` | 发件人显示名 |
+
+青龙容器里先安装依赖：`pip3 install requests`（api 模式）；mysql 模式另加 `pip3 install pymysql`。  
+自测邮件：`python3 check_daily_reward.py --test-email`。
+
+## 本地开发与测试
+
+```bash
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements-dev.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+.venv\Scripts\python.exe -m pytest -q        # 39 passed
+```
+
+本地不带 `.env` 也可直接运行 `python -m app` 查看 `/healthz` 与登录页（数据库不可用时接口会明确报错，恢复后自动重连）。
+
+## 设计说明
+
+管理后台页面遵循 [apple-design-skill](https://github.com/dickwu/apple-design-skill) 的网页构建轨道（`references/web-build.md`）：使用其语义色/类型阶梯 tokens，桌面宽屏为左侧边栏 + 顶部工具栏、窄屏为底部标签栏；控件遵循 `buttons.md › Best practices`（44px 命中区、主按钮 1~2 个）、`toggles.md`（开关用于单一开关设置）、`lists-and-tables.md`（消息以列表行呈现，详情页看完整内容）、`writing.md`（按钮用动词、错误信息给出修复方式）。已用该 skill 的 `scripts/contrast.mjs` 校验 `app/static/app.css`，浅色/深色全部文本对比度 ≥ 4.5:1。
+
+## 备份
+
+数据全部在 MySQL：`mysqldump -u root -p webhook_hub > webhook_hub_$(date +%F).sql` 即可备份，容器重建不丢数据。

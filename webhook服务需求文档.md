@@ -1,9 +1,9 @@
 # 自建 Webhook 接收服务 需求文档
 
-- 版本：v1.2
+- 版本：v1.3
 - 日期：2026-12-18
 - 关联项目：青龙（`E:\learn\青龙`）
-- 状态：待评审
+- 状态：已实现，待 NAS 线上部署验证
 
 ---
 
@@ -256,3 +256,15 @@ CREATE TABLE titles (
 - Token 校验模式「关闭」：**允许**，每个标题可自行开启；默认仍为静态。
 - 动态 Token 默认规则：**明文 = 标题，密钥 = UTC+8 日期，算法 HMAC-SHA256**（小写十六进制，默认取前 32 位）；可按标题配置明文、日期时区/格式、算法、输出长度、容错窗口。
 - IP 黑白名单支持 CIDR 网段；**默认信任反向代理头**（`X-Forwarded-For` / `X-Real-IP`），解析顺序 XFF 第一个 IP → X-Real-IP → TCP 直连 IP；信任开关默认开启，可关闭。
+
+---
+
+## 11. 实施记录（v1.3）
+
+- 方案：自建极简服务 **FastAPI + pymysql(DBUtils 连接池) + Jinja2 页面**，单 Docker 容器，默认端口 8787；代码仓库 <https://github.com/szjmhxd/webhook-hub>。
+- Web 登录：账号密码（`ADMIN_USERNAME` / `ADMIN_PASSWORD`），签名 Cookie 会话 + CSRF 校验。
+- 取数方式：HTTP 只读 API 与只读 MySQL 直连 **均提供**；青龙脚本默认走 API（`WEBHOOK_DATA_MODE=api`），可切换 `mysql`。
+- 数据保留：默认 30 天，后台每小时清理一次，管理页可手动清理。
+- 青龙脚本：`qinglong/check_daily_reward.py`（本地副本 `E:\learn\青龙\daily-reward-check\check_daily_reward_ql.py`）。
+- 管理后台页面使用 apple-design-skill 构建，对比度已通过 `scripts/contrast.mjs` 校验。
+- 待 NAS 部署后确认：反向代理/HTTPS、MySQL 实际连接信息、BetterGI 真实推送样本关键字校准。
