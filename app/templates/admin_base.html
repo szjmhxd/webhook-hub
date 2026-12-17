@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block body %}
+<div class="app">
+  <div class="split">
+    <aside class="sidebar" aria-label="主导航">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13l2.5-7h11L20 13v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/><path d="M4 13h5l1 2h4l1-2h5"/></svg>
+        </span>
+        <span>Webhook Hub</span>
+      </div>
+      <a class="sidebar-item" href="/admin" {% if active == 'messages' %}aria-current="page"{% endif %}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 13l2.5-7h11L20 13v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/><path d="M4 13h5l1 2h4l1-2h5"/></svg>
+        消息
+      </a>
+      <a class="sidebar-item" href="/admin/titles" {% if active == 'titles' %}aria-current="page"{% endif %}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.6 13.4l-7.2 7.2a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><circle cx="7.5" cy="7.5" r="1.2"/></svg>
+        标题管理
+      </a>
+      <div class="sidebar-spacer"></div>
+      <div class="sidebar-footer">
+        <span class="t-footnote t-secondary sidebar-user">已登录：{{ session.u }}</span>
+        <form method="post" action="/admin/logout" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{ session.csrf }}">
+          <button class="btn btn--plain btn--compact" type="submit">退出登录</button>
+        </form>
+      </div>
+    </aside>
+
+    <main class="screen">
+      <header class="toolbar glass">
+        <h1 class="t-title-2">{% block page_title %}Webhook Hub{% endblock %}</h1>
+        <div class="toolbar-actions">
+          {% block toolbar_actions %}{% endblock %}
+          <form method="post" action="/admin/logout" class="inline-form show-narrow">
+            <input type="hidden" name="csrf_token" value="{{ session.csrf }}">
+            <button class="btn btn--plain btn--compact" type="submit">退出</button>
+          </form>
+        </div>
+      </header>
+
+      {% if notice %}<div class="notice notice--success" role="status">{{ notice }}</div>{% endif %}
+      {% if error %}<div class="notice notice--error" role="alert">{{ error }}</div>{% endif %}
+
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+
+  <nav class="tabbar glass" aria-label="主导航">
+    <a class="tab" href="/admin" {% if active == 'messages' %}aria-current="page"{% endif %}>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 13l2.5-7h11L20 13v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/><path d="M4 13h5l1 2h4l1-2h5"/></svg>
+      消息
+    </a>
+    <a class="tab" href="/admin/titles" {% if active == 'titles' %}aria-current="page"{% endif %}>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.6 13.4l-7.2 7.2a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><circle cx="7.5" cy="7.5" r="1.2"/></svg>
+      标题管理
+    </a>
+  </nav>
+</div>
+{% endblock %}

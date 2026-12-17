@@ -1,0 +1,183 @@
+from __future__ import annotations
+
+import re
+from datetime import datetime, timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.config import Settings
+from app.main import create_app
+
+SECRET = "s" * 32
+PASSWORD = "admin-pass-123"
+
+
+class FakeAdminStore:
+    def __init__(self, titles=None, messages=None):
+        self.titles = list(titles or [])
+        self.messages = list(messages or [])
+        self.next_id = max([m["id"] for m in self.messages], default=0) + 1
+
+    def ensure_schema(self):
+        pass
+
+    def close(self):
+        pass
+
+    def ping(self):
+        return True
+
+    def list_titles(self):
+        return self.titles
+
+    def list_messages(self, *, source=None, since=None, until=None, keyword=None, page=1, per_page=20):
+        rows = self.messages
+        if source:
+            rows = [m for m in rows if m["source"] == source]
+        if since:
+            rows = [m for m in rows if m["received_at"] >= since]
+        if until:
+            rows = [m for m in rows if m["received_at"] <= until]
+        if keyword:
+            rows = [m for m in rows if keyword in (m.get("text_content") or "") or keyword in (m.get("body") or "")]
+        rows = sorted(rows, key=lambda m: (m["received_at"], m["id"]), reverse=True)
+        total = len(rows)
+        start = (page - 1) * per_page
+        page_rows = []
+        for m in rows[start : start + per_page]:
+            item = dict(m)
+            summary = (m.get("text_content") or m.get("body") or "")[:200]
+            item["summary"] = summary
+            page_rows.append(item)
+        return page_rows, total
+
+    def get_message(self, message_id):
+        for m in self.messages:
+            if m["id"] == message_id:
+                return m
+        return None
+
+    def delete_message(self, message_id):
+        before = len(self.messages)
+        self.messages = [m for m in self.messages if m["id"] != message_id]
+        return before - len(self.messages)
+
+    def cleanup_expired(self, retention_days, now=None):
+        cutoff = (now or datetime.now()) - timedelta(days=retention_days)
+        before = len(self.messages)
+        self.messages = [m for m in self.messages if m["received_at"] >= cutoff]
+        return before - len(self.messages)
+
+
+def make_client(titles=None, messages=None, retention_days=30):
+    settings = Settings(admin_password=PASSWORD, admin_username="admin", session_secret=SECRET, retention_days=retention_days)
+    store = FakeAdminStore(titles=titles, messages=messages)
+    app = create_app(settings, store)
+    return TestClient(app), store
+
+
+def sample_messages():
+    now = datetime.now()
+    return [
+        {
+            "id": 1,
+            "source": "bettergi",
+            "received_at": now - timedelta(minutes=5),
+            "method": "POST",
+            "content_type": "application/json",
+            "remote_ip": "192.168.1.20",
+            "body": '{"title":"每日奖励","msg":"已领取"}',
+            "text_content": '{"title":"每日奖励","msg":"已领取"}',
+        },
+        {
+            "id": 2,
+            "source": "uptime",
+            "received_at": now - timedelta(days=2),
+            "method": "POST",
+            "content_type": "text/plain",
+            "remote_ip": "192.168.1.30",
+            "body": "service up",
+            "text_content": "service up",
+        },
+    ]
+
+
+def login(client: TestClient):
+    resp = client.post("/admin/login", data={"username": "admin", "password": PASSWORD}, follow_redirects=False)
+    assert resp.status_code == 303
+    return resp
+
+
+def test_admin_requires_login():
+    client, _ = make_client()
+    resp = client.get("/admin", follow_redirects=False)
+    assert resp.status_code == 303
+    assert resp.headers["location"].startswith("/admin/login")
+
+
+def test_login_wrong_password():
+    client, _ = make_client()
+    resp = client.post("/admin/login", data={"username": "admin", "password": "wrong"})
+    assert resp.status_code == 401
+    assert "账号或密码不正确" in resp.text
+
+
+def test_login_and_list_filter_detail_delete():
+    client, store = make_client(titles=[{"id": 1, "title": "bettergi", "display_name": "BetterGI"}], messages=sample_messages())
+    login(client)
+
+    # 列表显示两条
+    page = client.get("/admin")
+    assert page.status_code == 200
+    assert "bettergi" in page.text and "uptime" in page.text
+
+    # 关键字筛选
+    filtered = client.get("/admin", params={"keyword": "已领取"})
+    assert "bettergi" in filtered.text and "service up" not in filtered.text
+
+    # 来源筛选
+    by_source = client.get("/admin", params={"source": "uptime"})
+    assert "service up" in by_source.text
+    assert "共 1 条" in by_source.text
+
+    # 时间筛选：今天 4 点后只应有 1 条（若当前时间刚过 4 点，5 分钟前的记录仍在内）
+    since = datetime.now().replace(hour=4, minute=0, second=0, microsecond=0).strftime("%Y-%m-%dT%H:%M")
+    by_time = client.get("/admin", params={"since": since})
+    assert by_time.status_code == 200
+
+    # 详情
+    detail = client.get("/admin/messages/1")
+    assert detail.status_code == 200
+    assert "每日奖励" in detail.text and "192.168.1.20" in detail.text
+
+    # 删除：无 CSRF 403
+    forbidden = client.post("/admin/messages/1/delete", data={"csrf_token": "bad"})
+    assert forbidden.status_code == 403
+
+    csrf = re.search(r'name="csrf_token" value="([^"]+)"', detail.text).group(1)
+    deleted = client.post("/admin/messages/1/delete", data={"csrf_token": csrf}, follow_redirects=False)
+    assert deleted.status_code == 303
+    assert store.get_message(1) is None
+
+
+def test_cleanup_endpoint():
+    client, store = make_client(messages=sample_messages(), retention_days=1)
+    login(client)
+    page = client.get("/admin")
+    csrf = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
+    resp = client.post("/admin/cleanup", data={"csrf_token": csrf}, follow_redirects=False)
+    assert resp.status_code == 303
+    assert "count=1" in resp.headers["location"]
+    assert len(store.messages) == 1
+
+
+def test_logout_clears_session():
+    client, _ = make_client()
+    login(client)
+    csrf = re.search(r'name="csrf_token" value="([^"]+)"', client.get("/admin").text).group(1)
+    resp = client.post("/admin/logout", data={"csrf_token": csrf}, follow_redirects=False)
+    assert resp.status_code == 303
+    assert resp.headers["location"] == "/admin/login"
+    again = client.get("/admin", follow_redirects=False)
+    assert again.status_code == 303

@@ -1,0 +1,53 @@
+{% extends "admin_base.html" %}
+{% block title %}消息 #{{ message.id }} · Webhook Hub{% endblock %}
+{% block page_title %}消息详情{% endblock %}
+
+{% block toolbar_actions %}
+  <a class="btn btn--plain btn--compact" href="/admin{{ back_query }}">‹ 返回列表</a>
+{% endblock %}
+
+{% block content %}
+<section class="card" aria-label="消息元信息">
+  <div class="meta-grid">
+    <div class="meta-item">
+      <span class="meta-label">来源</span>
+      <span class="meta-value"><a href="/admin?source={{ message.source|urlencode }}">{{ message.source }}</a></span>
+    </div>
+    <div class="meta-item">
+      <span class="meta-label">接收时间</span>
+      <span class="meta-value">{{ message.received_at|fmt_dt }}</span>
+    </div>
+    <div class="meta-item">
+      <span class="meta-label">请求方法</span>
+      <span class="meta-value">{{ message.method }}</span>
+    </div>
+    <div class="meta-item">
+      <span class="meta-label">远端 IP</span>
+      <span class="meta-value mono">{{ message.remote_ip or '—' }}</span>
+    </div>
+    <div class="meta-item">
+      <span class="meta-label">Content-Type</span>
+      <span class="meta-value">{{ message.content_type or '—' }}</span>
+    </div>
+    <div class="meta-item">
+      <span class="meta-label">大小</span>
+      <span class="meta-value">{{ message.body|fmt_bytes }}</span>
+    </div>
+  </div>
+  <div class="card-actions">
+    <form method="post" action="/admin/messages/{{ message.id }}/delete" class="inline-form"
+          data-confirm="删除后无法恢复，确定删除这条消息？">
+      <input type="hidden" name="csrf_token" value="{{ session.csrf }}">
+      <button class="btn btn--destructive btn--compact" type="submit">删除这条消息</button>
+    </form>
+  </div>
+</section>
+
+<p class="list-section-header">原始内容（body）</p>
+<pre class="code-block" id="raw-body">{{ message.body|pretty_json if message.body else '（空）' }}</pre>
+
+{% if message.text_content and message.text_content != message.body %}
+<p class="list-section-header mt-4">提取文本（用于关键字搜索）</p>
+<pre class="code-block">{{ message.text_content }}</pre>
+{% endif %}
+{% endblock %}
