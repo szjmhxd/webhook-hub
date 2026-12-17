@@ -8,7 +8,7 @@ services:
     environment:
       - TZ=Asia/Shanghai
     ports:
-      - "${HOST_PORT:-8787}:8787"
+      - "${HOST_PORT:-8787}:${APP_PORT:-8787}"
     extra_hosts:
       # 让容器内可用 host.docker.internal 访问宿主机上的 MySQL
       - "host.docker.internal:host-gateway"
