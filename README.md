@@ -13,7 +13,7 @@
   - 动态 Token 规则：默认 **HMAC-SHA256(密钥 = UTC+8 日期 YYYYMMDD, 明文 = 标题)**，小写十六进制取前 32 位，每天 00:00（Asia/Shanghai）更换；可按标题配置明文、时区、日期格式（天/小时/分钟）、算法、输出长度、容错窗口
   - IP 黑白名单：单 IP 与 CIDR 网段；黑名单优先拒绝；默认信任 `X-Forwarded-For` 第一跳 / `X-Real-IP` / TCP 直连 IP
 - **Web 管理后台**（账号密码登录 + CSRF 保护）：消息分页列表、按来源/时间/关键字筛选、「今天 4 点后」等快捷范围、手动刷新与自动定时刷新（5 秒 / 10 秒 / 30 秒 / 1 分钟 / 5 分钟可调，偏好记在浏览器本地；编辑筛选或标签页不可见时自动暂停）、详情查看、删除、清理过期消息；标题管理（新增/编辑/停用/删除、脱敏展示 Token、动态 Token 倒计时）。
-- **只读查询 API**：`GET /api/messages`（供青龙定时脚本使用，也可用只读 MySQL 账号直连）。
+- **只读查询 API**：`GET /api/messages`（供青龙定时脚本使用，也可用只读 MySQL 账号直连）。鉴权支持全局 `READ_API_TOKEN`（可查所有来源），也支持每个标题在编辑页单独设置「查询 API Token」：跟随全局 / 独立静态 / 独立动态（默认规则同动态接收 Token：明文=标题，密钥=UTC+8 日期 YYYYMMDD，HMAC-SHA256 前 32 位，规则可调）；标题独立 Token 只能查询带 `source=<该标题>` 的请求。
 - **自动清理**：每个标题可单独设置消息保留天数（跟随全局默认 30 天 / 自定义 1~3650 天 / 永久保留）；后台每小时检查一次，也可在「消息」页手动触发；标题删除后的残留消息按全局天数清理。
 - **日志脱敏**：访问日志中 `/hook/<标题>/<token>` 的 token 显示为 `***`；静态 Token 不在页面与日志中明文回显。
 
@@ -34,7 +34,7 @@ app/
   static/            app.css / app.js
 sql/schema.sql       表结构（启动时也会自动 CREATE TABLE IF NOT EXISTS）
 qinglong/            青龙每日奖励检查脚本
-tests/               pytest 自动化测试（47 项）
+tests/               pytest 自动化测试（51 项）
 ```
 
 ## 快速开始（NAS / Docker）
@@ -118,7 +118,7 @@ curl -s http://127.0.0.1:8787/api/health   # version 变为新短 commit 即上�
 | `ADMIN_PASSWORD` | — | 管理后台密码（必填） |
 | `SESSION_SECRET` | — | 会话 Cookie 签名密钥（必填，≥16 位随机串） |
 | `SESSION_MAX_AGE` | `43200` | 登录会话有效期（秒） |
-| `READ_API_TOKEN` | 空 | 青龙只读 API 的 token；留空则 `/api/messages` 返回 503 |
+| `READ_API_TOKEN` | 空 | 全局只读查询 API 的 Token（可查所有来源）；留空则全局通道关闭，仍可使用标题独立查询 Token |
 | `MAX_BODY_MB` | `2` | body 大小上限（MB，1~5） |
 | `TRUST_PROXY_HEADERS` | `true` | 是否信任 `X-Forwarded-For` / `X-Real-IP`（局域网有代理时保持 true） |
 | `RETENTION_DAYS` | `30` | 默认保留天数（未单独设置保留规则的标题/已删除标题的残留消息使用） |
@@ -177,6 +177,19 @@ curl "http://<NAS IP>:8787/api/messages?source=bettergi&since=2026-12-18T04:00:0
 
 返回 `{"ok":true,"count":N,"items":[{id,source,received_at,method,content_type,remote_ip,body,text_content}]}`。`token` 也可放请求头 `X-Read-Token` 或 `Authorization: Bearer <token>`；`limit` 默认 100，最大 500。
 
+**查询 Token 的两种来源**（满足任一即可）：
+
+- **全局 `READ_API_TOKEN`**：可查询所有来源（`source` 可留空）；未配置时全局通道关闭。
+- **标题独立查询 Token**：在「标题管理 → 编辑 → 查询 API Token」按标题单独设置，三选一：跟随全局 / 静态 Token（生成、轮换、脱敏展示）/ 动态 Token（规则可调：明文、时区、日期格式、算法、长度、容错窗口，页面显示当前 Token 与倒计时）。独立 Token 必须带 `source=<该标题>` 才能查询，且只能查到该标题自己的消息。
+
+```bash
+# 用标题独立静态查询 Token（放请求头，避免出现在 URL 里）
+curl -H "X-Read-Token: <该标题的查询Token>" \
+  "http://<NAS IP>:8787/api/messages?source=bettergi&since=2026-12-18T04:00:00&keyword=已领取"
+
+# 青龙里把 WEBHOOK_READ_TOKEN 填为该标题的查询 Token（或全局 READ_API_TOKEN），WEBHOOK_SOURCE 填对应标题即可
+```
+
 ## 青龙每日奖励检查
 
 脚本：`qinglong/check_daily_reward.py`（已同步到 `E:\learn\青龙\daily-reward-check\check_daily_reward_ql.py`）。
@@ -209,7 +222,7 @@ curl "http://<NAS IP>:8787/api/messages?source=bettergi&since=2026-12-18T04:00:0
 ```bash
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
-.venv\Scripts\python.exe -m pytest -q        # 47 passed
+.venv\Scripts\python.exe -m pytest -q        # 51 passed
 ```
 
 本地不带 `.env` 也可直接运行 `python -m app` 查看 `/healthz` 与登录页（数据库不可用时接口会明确报错，恢复后自动重连）。

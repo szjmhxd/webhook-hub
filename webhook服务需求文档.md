@@ -170,6 +170,7 @@ CREATE TABLE titles (
 
 - **A. 青龙直接查 MySQL**：青龙脚本用只读账号执行 SQL：查 `received_at >= 今天 04:00` 且 `text_content LIKE '%…%'` 的记录。
 - **B. HTTP 只读 API**：`GET /api/messages?source=&since=&keyword=&token=<read_token>`，青龙用 `requests` 调用。
+- **查询鉴权（v1.6）**：全局 `READ_API_TOKEN` 可查所有来源；每个标题可独立设置查询 Token：跟随全局 / 静态 / 动态（默认规则同动态接收 Token），独立 Token 仅限查询 `source=<该标题>` 的消息。Token 可通过 `?token=`、`X-Read-Token` 或 `Authorization: Bearer` 传递。
 
 ### FR-7 每日奖励检查（青龙侧）
 
@@ -271,4 +272,5 @@ CREATE TABLE titles (
 - 自动更新（v1.4）：参考 <https://szjmhxd.github.io/posts/b7f3c9d2/> —— GitHub Actions（`.github/workflows/build-and-push.yml`）在 push main / tag v* 时用 buildx 构建镜像并推送 GHCR（`ghcr.io/szjmhxd/webhook-hub`，标签 `latest` / `main` / 裸短 commit，2026-12-18 首次构建成功，当前包因仓库公开而匿名可拉取），构建参数 `BUILD_VERSION=<短commit>` 注入镜像，`/api/health`（与 `/healthz` 同）返回 `{"ok":true,"version":"<短commit>","db":true}`，管理页与登录页页脚同步显示版本；NAS 上 `docker-compose.yml` 运行 `ghcr.io/szjmhxd/webhook-hub:latest` + `containrrr/watchtower`（`WATCHTOWER_LABEL_ENABLE=true` + 容器 label `com.centurylinklabs.watchtower.enable=true`，`WATCHTOWER_POLL_INTERVAL=300`、`WATCHTOWER_CLEANUP=true`、`DOCKER_API_VERSION=1.44`；compose 中保留了私有包凭据挂载的注释备用），并带 `/api/health` healthcheck 与 json-file 日志轮转。仓库 Workflow 默认权限已设为 Read and write。日常更新流程：`git push` → Actions 约 1 分钟构建 → 最多 5 分钟 watchtower 自动拉新重启，`curl /api/health` 看 version 变化验证；手动触发 `docker exec webhook-hub-watchtower /watchtower --run-once`。
 - 消息列表刷新（v1.5）：消息页支持手动刷新（保留筛选条件）与自动定时刷新，频率 5 秒 / 10 秒 / 30 秒 / 1 分钟 / 5 分钟可调，偏好保存在浏览器 localStorage；编辑筛选或标签页不可见时自动暂停。
 - 标题级消息保留（v1.5）：`titles.retention_days`（NULL=跟随全局，0=永久保留，>0=单独天数；旧库启动时自动 ALTER TABLE 补列），标题编辑页新增「消息保留」分段选择，标题列表展示保留徽章；定时清理与手动「清理过期消息」均按该规则执行，标题删除后其残留消息回退按全局天数清理。
+- 标题级查询 Token（v1.6）：`titles` 新增 `read_token_mode`（global/static/dynamic，旧库启动自动补列）、`read_token`、`read_dynamic_rule`；标题编辑页新增「查询 API Token」一节（静态可生成/轮换/显示当前值，动态可配规则并显示当前 Token 与倒计时）；`GET /api/messages` 校验顺序：全局 READ_API_TOKEN（任意来源）→ 指定 source 对应标题的独立静态/动态查询 Token；仅配置标题 Token 时无 source 请求返回 503，错误 Token 返回 401。
 - 待 NAS 部署后确认：反向代理/HTTPS、MySQL 实际连接信息、BetterGI 真实推送样本关键字校准、NAS 上 watchtower 自动拉取重启实测。
