@@ -308,3 +308,59 @@ def test_title_retention_per_title_settings():
     )
     assert updated.status_code == 303
     assert store.titles[1]["retention_days"] == 0
+
+
+def test_title_read_token_modes():
+    client, store = make_client()
+    login(client)
+
+    # 默认跟随全局
+    resp = create_static_title(client, title="read-global")
+    assert resp.status_code == 303
+    assert store.titles[0]["read_token_mode"] == "global"
+    assert store.titles[0]["read_token"] is None
+    assert "查询：全局 Token" in client.get("/admin/titles").text
+
+    # 独立静态查询 Token：留空自动生成
+    resp = create_static_title(client, title="read-static", read_token_mode="static", read_token="")
+    assert resp.status_code == 303
+    row = store.titles[1]
+    assert row["read_token_mode"] == "static"
+    assert len(row["read_token"]) >= 32
+    page = client.get("/admin/titles")
+    assert "查询：独立静态" in page.text
+    assert row["read_token"] not in page.text  # 列表页脱敏
+    reveal = client.get(f"/admin/titles/{row['id']}/reveal-read-token")
+    assert reveal.status_code == 200 and reveal.json()["token"] == row["read_token"]
+
+    # 独立动态查询 Token：默认规则
+    resp = create_static_title(
+        client,
+        title="read-dynamic",
+        read_token_mode="dynamic",
+        read_clear_text="",
+        read_date_tz="Asia/Shanghai",
+        read_date_format="YYYYMMDD",
+        read_algorithm="HMAC-SHA256",
+        read_token_length="32",
+        read_window="1",
+    )
+    assert resp.status_code == 303
+    drow = store.titles[2]
+    assert drow["read_token_mode"] == "dynamic"
+    assert drow["read_token"] is None
+    assert drow["read_dynamic_rule"]["algorithm"] == "HMAC-SHA256"
+    page = client.get("/admin/titles")
+    assert "查询：独立动态" in page.text
+    expected = compute_dynamic_token("read-dynamic", drow["read_dynamic_rule"], now_tz())
+    assert expected in page.text
+
+    # 静态查询 Token 太短被拒绝
+    bad = create_static_title(client, title="read-bad", read_token_mode="static", read_token="short")
+    assert bad.status_code == 400
+    assert "查询 Token 至少 16 位" in bad.text
+    assert len(store.titles) == 3
+
+    # 未登录不能读取独立查询 Token
+    anon = TestClient(client.app)
+    assert anon.get(f"/admin/titles/{row['id']}/reveal-read-token").status_code == 401

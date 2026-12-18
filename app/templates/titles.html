@@ -29,6 +29,7 @@
       <span class="badge">{{ t.token_mode_label }}</span>
       <span class="badge">{{ t.ip_policy_label }}</span>
       <span class="badge">{{ t.retention_label }}</span>
+      <span class="badge">{{ t.read_token_mode_label }}</span>
     </div>
   </div>
 
@@ -70,6 +71,19 @@
   </div>
   {% else %}
   <p class="t-footnote t-secondary mb-3">校验已关闭：请求只按 URL 中的标题与 IP 策略放行，无需携带 Token。</p>
+  {% endif %}
+
+  {% if t.read_token_mode == 'dynamic' %}
+  <div class="token-row">
+    <span class="field-label">查询动态 Token</span>
+    <span class="token-value" id="read-dyn-{{ t.id }}">{{ t.read_current_token }}</span>
+    <button class="btn btn--plain btn--compact" type="button" data-copy="#read-dyn-{{ t.id }}">复制</button>
+    <span class="t-footnote t-secondary">下次更换：<span class="countdown" data-deadline="{{ t.read_deadline }}">计算中…</span></span>
+  </div>
+  {% elif t.read_token_mode == 'static' %}
+  <p class="t-footnote t-secondary mb-3">独立静态查询 Token：<span class="mono">{{ t.read_masked_token }}</span>（进入编辑页可显示或轮换）</p>
+  {% else %}
+  <p class="t-footnote t-secondary mb-3">查询 API（?source={{ t.title }}）使用全局 <span class="mono">READ_API_TOKEN</span>。</p>
   {% endif %}
 
   <div class="card-actions">

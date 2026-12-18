@@ -8,6 +8,9 @@ from datetime import datetime
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from ..security import candidate_dynamic_tokens
+from ..timeutil import now_tz
+
 log = logging.getLogger("webhook_hub.api")
 
 router = APIRouter()
@@ -51,13 +54,49 @@ async def api_messages(
     limit: int = 100,
     token: str = "",
 ):
-    settings = request.app.state.settings
-    expected = settings.read_api_token
-    if not expected:
-        return JSONResponse(status_code=503, content={"ok": False, "error": "read api not configured"})
+    """查询消息。
 
+    鉴权（任一通过即可）：
+    - 全局 READ_API_TOKEN（可查询所有来源，未配置时该全局通道关闭）；
+    - 指定 source 且该标题配置了独立查询 Token 时：用该标题的静态/动态查询 Token。
+    """
+    settings = request.app.state.settings
+    store = request.app.state.store
+    global_token = settings.read_api_token
     provided = _provided_token(request, token)
-    if not provided or not hmac.compare_digest(provided, expected):
+    source_clean = (source or "").strip()
+
+    configured = bool(global_token)
+    authorized = bool(global_token and provided and hmac.compare_digest(provided, global_token))
+
+    title_row = None
+    if not authorized and source_clean:
+        try:
+            title_row = store.get_title(source_clean)
+        except Exception as exc:  # noqa: BLE001
+            log.error("API 查询标题 %s 配置失败: %s", source_clean, exc)
+            return JSONResponse(status_code=503, content={"ok": False, "error": "storage unavailable"})
+
+    if not authorized and title_row:
+        mode = title_row.get("read_token_mode") or "global"
+        if mode == "static":
+            expected = title_row.get("read_token") or ""
+            if expected:
+                configured = True
+                if provided and hmac.compare_digest(provided, expected):
+                    authorized = True
+        elif mode == "dynamic":
+            configured = True
+            if provided:
+                title = title_row.get("title") or source_clean
+                for cand in candidate_dynamic_tokens(title, title_row.get("read_dynamic_rule"), now_tz()):
+                    if hmac.compare_digest(provided, cand):
+                        authorized = True
+                        break
+
+    if not configured:
+        return JSONResponse(status_code=503, content={"ok": False, "error": "read api not configured"})
+    if not authorized:
         return JSONResponse(status_code=401, content={"ok": False, "error": "invalid token"})
 
     since_dt = _parse_dt(since)
@@ -68,10 +107,9 @@ async def api_messages(
         return JSONResponse(status_code=400, content={"ok": False, "error": "invalid until (use ISO time, e.g. 2026-12-18T04:00:00)"})
 
     limit = max(1, min(500, int(limit or 100)))
-    store = request.app.state.store
     try:
         rows = store.list_messages_full(
-            source=(source or "").strip() or None,
+            source=source_clean or None,
             since=since_dt,
             until=until_dt,
             keyword=(keyword or "").strip() or None,

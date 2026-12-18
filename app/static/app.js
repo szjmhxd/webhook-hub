@@ -121,6 +121,55 @@
   });
   syncRetentionSection();
 
+  /* 查询 Token 模式切换显示对应区域 */
+  function syncReadTokenSections() {
+    var checked = document.querySelector('input[name="read_token_mode"]:checked');
+    if (!checked) return;
+    var mode = checked.value;
+    var staticBox = document.getElementById("read-static-section");
+    var dynamicBox = document.getElementById("read-dynamic-section");
+    if (staticBox) staticBox.classList.toggle("hidden", mode !== "static");
+    if (dynamicBox) dynamicBox.classList.toggle("hidden", mode !== "dynamic");
+  }
+  document.querySelectorAll('input[name="read_token_mode"]').forEach(function (input) {
+    input.addEventListener("change", syncReadTokenSections);
+  });
+  syncReadTokenSections();
+
+  /* 生成随机查询静态 Token */
+  var genReadBtn = document.getElementById("btn-gen-read-token");
+  if (genReadBtn) {
+    genReadBtn.addEventListener("click", async function () {
+      try {
+        var resp = await fetch("/admin/titles/generate-token", { credentials: "same-origin" });
+        if (!resp.ok) throw new Error("http " + resp.status);
+        var data = await resp.json();
+        var input = document.getElementById("read-token-input");
+        if (input) { input.value = data.token; input.type = "text"; }
+      } catch (err) {
+        window.alert("生成 Token 失败，请刷新页面后重试。");
+      }
+    });
+  }
+
+  /* 显示当前静态查询 Token（编辑页） */
+  var revealReadBtn = document.getElementById("btn-reveal-read-token");
+  if (revealReadBtn) {
+    revealReadBtn.addEventListener("click", async function () {
+      var id = revealReadBtn.dataset.id;
+      try {
+        var resp = await fetch("/admin/titles/" + id + "/reveal-read-token", { credentials: "same-origin" });
+        if (!resp.ok) throw new Error("http " + resp.status);
+        var data = await resp.json();
+        var input = document.getElementById("read-token-input");
+        if (input) { input.value = data.token; input.type = "text"; }
+        revealReadBtn.classList.add("hidden");
+      } catch (err) {
+        window.alert("读取 Token 失败，请刷新页面后重试。");
+      }
+    });
+  }
+
   /* 生成随机静态 Token */
   var genBtn = document.getElementById("btn-gen-token");
   if (genBtn) {

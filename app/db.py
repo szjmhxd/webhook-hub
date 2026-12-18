@@ -31,6 +31,9 @@ TITLE_FIELDS = (
     "ip_list",
     "dynamic_rule",
     "retention_days",
+    "read_token_mode",
+    "read_token",
+    "read_dynamic_rule",
 )
 
 
@@ -62,6 +65,15 @@ def compute_cleanup_plan(
     return custom, now - timedelta(days=global_days), permanent
 
 
+def _parse_json_field(value: Any) -> Any:
+    if isinstance(value, (str, bytes)) and value:
+        try:
+            return json.loads(value)
+        except (ValueError, TypeError):
+            return None
+    return value
+
+
 def _normalize_title(row: dict[str, Any] | None) -> dict[str, Any] | None:
     """把数据库行转换成统一结构（布尔值、JSON 字段反序列化）。"""
     if row is None:
@@ -71,13 +83,11 @@ def _normalize_title(row: dict[str, Any] | None) -> dict[str, Any] | None:
     item["token_in_path"] = bool(item.get("token_in_path"))
     item["token_in_header"] = bool(item.get("token_in_header"))
     rule = item.get("dynamic_rule")
-    if isinstance(rule, (str, bytes)) and rule:
-        try:
-            item["dynamic_rule"] = json.loads(rule)
-        except (ValueError, TypeError):
-            item["dynamic_rule"] = None
-    elif rule is None:
-        item["dynamic_rule"] = None
+    item["dynamic_rule"] = _parse_json_field(rule) if rule is not None else None
+    read_rule = item.get("read_dynamic_rule")
+    item["read_dynamic_rule"] = _parse_json_field(read_rule) if read_rule is not None else None
+    item["read_token_mode"] = item.get("read_token_mode") or "global"
+    item["read_token"] = item.get("read_token") or None
     retention = item.get("retention_days")
     item["retention_days"] = int(retention) if retention is not None else None
     return item
@@ -165,6 +175,17 @@ class Store:
                         "COMMENT '消息保留天数：NULL=跟随全局 RETENTION_DAYS，0=永久保留，>0=单独天数' "
                         "AFTER dynamic_rule"
                     )
+                # 旧库升级：补查询 API Token 的标题级配置列
+                cur.execute("SHOW COLUMNS FROM titles LIKE 'read_token_mode'")
+                if not cur.fetchone():
+                    cur.execute(
+                        "ALTER TABLE titles "
+                        "ADD COLUMN read_token_mode ENUM('global','static','dynamic') NOT NULL DEFAULT 'global' "
+                        "COMMENT '查询 API Token 模式：跟随全局/静态/动态' AFTER retention_days, "
+                        "ADD COLUMN read_token VARCHAR(128) NULL COMMENT '静态查询 API Token' AFTER read_token_mode, "
+                        "ADD COLUMN read_dynamic_rule JSON NULL COMMENT '动态查询 API Token 规则（结构同 dynamic_rule）' "
+                        "AFTER read_token"
+                    )
 
     # ---------- 标题（titles） ----------
     def list_titles(self) -> list[dict[str, Any]]:
@@ -189,6 +210,8 @@ class Store:
         now = now_naive()
         rule = data.get("dynamic_rule")
         rule_json = json.dumps(rule, ensure_ascii=False) if rule else None
+        read_rule = data.get("read_dynamic_rule")
+        read_rule_json = json.dumps(read_rule, ensure_ascii=False) if read_rule else None
         with self._conn() as conn:
             with conn.cursor() as cur:
                 cur.execute(
@@ -196,8 +219,9 @@ class Store:
                     INSERT INTO titles
                       (title, display_name, enabled, token_mode, token,
                        token_in_path, token_in_header, ip_policy, ip_list, dynamic_rule,
-                       retention_days, created_at, updated_at)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                       retention_days, read_token_mode, read_token, read_dynamic_rule,
+                       created_at, updated_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     (
                         data["title"],
@@ -211,6 +235,9 @@ class Store:
                         data.get("ip_list") or None,
                         rule_json,
                         data.get("retention_days"),
+                        data.get("read_token_mode") or "global",
+                        data.get("read_token") or None,
+                        read_rule_json,
                         now,
                         now,
                     ),
@@ -221,6 +248,8 @@ class Store:
         now = now_naive()
         rule = data.get("dynamic_rule")
         rule_json = json.dumps(rule, ensure_ascii=False) if rule else None
+        read_rule = data.get("read_dynamic_rule")
+        read_rule_json = json.dumps(read_rule, ensure_ascii=False) if read_rule else None
         with self._conn() as conn:
             with conn.cursor() as cur:
                 cur.execute(
@@ -228,7 +257,8 @@ class Store:
                     UPDATE titles SET
                       title = %s, display_name = %s, enabled = %s, token_mode = %s, token = %s,
                       token_in_path = %s, token_in_header = %s, ip_policy = %s, ip_list = %s,
-                      dynamic_rule = %s, retention_days = %s, updated_at = %s
+                      dynamic_rule = %s, retention_days = %s,
+                      read_token_mode = %s, read_token = %s, read_dynamic_rule = %s, updated_at = %s
                     WHERE id = %s
                     """,
                     (
@@ -243,6 +273,9 @@ class Store:
                         data.get("ip_list") or None,
                         rule_json,
                         data.get("retention_days"),
+                        data.get("read_token_mode") or "global",
+                        data.get("read_token") or None,
+                        read_rule_json,
                         now,
                         title_id,
                     ),

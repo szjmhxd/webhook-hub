@@ -32,6 +32,9 @@ CREATE TABLE IF NOT EXISTS titles (
   ip_list         TEXT NULL COMMENT 'IP/CIDR 列表，逗号或换行分隔',
   dynamic_rule    JSON NULL COMMENT '动态 Token 规则：clear_text/date_tz/date_format/algorithm/token_length/window',
   retention_days  INT NULL DEFAULT NULL COMMENT '消息保留天数：NULL=跟随全局 RETENTION_DAYS，0=永久保留，>0=单独天数',
+  read_token_mode ENUM('global','static','dynamic') NOT NULL DEFAULT 'global' COMMENT '查询 API Token 模式：跟随全局/静态/动态',
+  read_token      VARCHAR(128) NULL COMMENT '静态查询 API Token',
+  read_dynamic_rule JSON NULL COMMENT '动态查询 API Token 规则（结构同 dynamic_rule）',
   created_at      DATETIME NOT NULL,
   updated_at      DATETIME NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

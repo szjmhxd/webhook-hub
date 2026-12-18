@@ -188,6 +188,103 @@
     </div>
   </section>
 
+  <p class="list-section-header">查询 API Token（GET /api/messages）</p>
+  <section class="card">
+    <div class="field-group">
+      <span class="field-label" id="lbl-read-token-mode">查询 Token 模式</span>
+      <div class="segmented" role="radiogroup" aria-labelledby="lbl-read-token-mode">
+        <label><input type="radio" name="read_token_mode" value="global" {% if values.read_token_mode == 'global' %}checked{% endif %}><span>跟随全局</span></label>
+        <label><input type="radio" name="read_token_mode" value="static" {% if values.read_token_mode == 'static' %}checked{% endif %}><span>静态 Token</span></label>
+        <label><input type="radio" name="read_token_mode" value="dynamic" {% if values.read_token_mode == 'dynamic' %}checked{% endif %}><span>动态 Token</span></label>
+      </div>
+      <span class="field-hint">查询本标题消息（?source=&lt;标题&gt;）时使用；全局 READ_API_TOKEN 始终可查所有来源。静态/动态查询 Token 也可放进 X-Read-Token 或 Authorization: Bearer 请求头。</span>
+    </div>
+
+    <div id="read-static-section">
+      <div class="field-group">
+        <label class="field-label" for="read-token-input">静态查询 Token</label>
+        <input class="field field--mono" id="read-token-input" name="read_token" type="text" autocomplete="off" spellcheck="false"
+               value="{{ values.read_token }}"
+               placeholder="{% if masked_read_current_token %}当前：{{ masked_read_current_token }}（留空不修改）{% else %}留空将自动生成 ≥32 位随机串{% endif %}">
+        <span class="field-hint">
+          {% if masked_read_current_token %}留空表示保持当前查询 Token 不变；输入新值或点击「生成随机 Token」即可轮换。
+          {% else %}留空会自动生成一个 ≥32 位随机查询 Token；也可手动填写至少 16 位。{% endif %}
+        </span>
+      </div>
+      <div class="card-actions">
+        <button class="btn btn--tinted btn--compact" type="button" id="btn-gen-read-token">生成随机 Token</button>
+        {% if masked_read_current_token %}
+        <button class="btn btn--plain btn--compact" type="button" id="btn-reveal-read-token" data-id="{{ row.id }}">显示当前 Token</button>
+        {% endif %}
+      </div>
+    </div>
+
+    <div id="read-dynamic-section">
+      <h2 class="t-headline mb-2">动态查询 Token 规则</h2>
+      <p class="t-footnote t-secondary mb-3">
+        默认：明文为标题，密钥为 UTC+8（Asia/Shanghai）日期 YYYYMMDD，HMAC-SHA256 小写十六进制取前 32 位；每天 00:00 自动更换。
+      </p>
+      {% if read_dynamic_preview %}
+      <div class="token-row">
+        <span class="field-label">当前动态查询 Token</span>
+        <span class="token-value" id="read-dyn-preview">{{ read_dynamic_preview.token }}</span>
+        <button class="btn btn--plain btn--compact" type="button" data-copy="#read-dyn-preview">复制</button>
+        <span class="t-footnote t-secondary">下次更换：<span class="countdown" data-deadline="{{ read_dynamic_preview.deadline }}">计算中…</span></span>
+      </div>
+      {% endif %}
+      <div class="filter-grid">
+        <div class="field-group">
+          <label class="field-label" for="f-read-clear-text">明文（留空 = 标题）</label>
+          <input class="field field--mono" id="f-read-clear-text" name="read_clear_text" type="text" value="{{ values.read_clear_text }}"
+                 placeholder="{{ values.title or '标题标识' }}" autocomplete="off">
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="f-read-date-tz">日期时区</label>
+          <select class="field" id="f-read-date-tz" name="read_date_tz">
+            {% for tz in timezone_options %}
+            <option value="{{ tz }}" {% if values.read_date_tz == tz %}selected{% endif %}>{{ tz }}</option>
+            {% endfor %}
+            {% if values.read_date_tz not in timezone_options %}
+            <option value="{{ values.read_date_tz }}" selected>{{ values.read_date_tz }}</option>
+            {% endif %}
+          </select>
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="f-read-date-format">日期格式（决定更换周期）</label>
+          <select class="field" id="f-read-date-format" name="read_date_format">
+            {% for val, label in date_format_options %}
+            <option value="{{ val }}" {% if values.read_date_format == val %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+            {% if values.read_date_format not in date_format_options|map('first')|list %}
+            <option value="{{ values.read_date_format }}" selected>{{ values.read_date_format }}（当前值）</option>
+            {% endif %}
+          </select>
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="f-read-algorithm">加密算法</label>
+          <select class="field" id="f-read-algorithm" name="read_algorithm">
+            {% for val, label in algorithm_options %}
+            <option value="{{ val }}" {% if values.read_algorithm == val %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="f-read-token-length">输出长度</label>
+          <select class="field" id="f-read-token-length" name="read_token_length">
+            {% for val, label in token_length_options %}
+            <option value="{{ val }}" {% if values.read_token_length == val %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="f-read-window">容错窗口（周期数）</label>
+          <input class="field" id="f-read-window" name="read_window" type="number" min="0" max="10" step="1" value="{{ values.read_window }}">
+        </div>
+      </div>
+      <span class="field-hint">容错窗口：同时接受前后 N 个周期的 Token（默认 1）；填 0 表示只接受当前周期。</span>
+    </div>
+  </section>
+
   <div class="card-actions">
     <button class="btn btn--prominent" type="submit">保存标题</button>
     <a class="btn btn--plain" href="/admin/titles">取消</a>

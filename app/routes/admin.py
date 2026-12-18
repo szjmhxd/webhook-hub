@@ -346,6 +346,24 @@ def _enrich_title(row: dict, base_url: str, now: datetime, global_retention_days
         item["path_url"] = f"{base_url}{base_path}/{current_token}"
         item["masked_path_url"] = item["path_url"]
     item["deadline"] = deadline
+    read_mode = row.get("read_token_mode") or "global"
+    item["read_token_mode_label"] = "查询：" + {
+        "global": "全局 Token",
+        "static": "独立静态",
+        "dynamic": "独立动态",
+    }.get(read_mode, read_mode)
+    item["read_current_token"] = None
+    item["read_masked_token"] = ""
+    item["read_deadline"] = None
+    item["read_rule"] = None
+    if read_mode == "static":
+        item["read_masked_token"] = mask_token(row.get("read_token")) if row.get("read_token") else "未设置"
+    elif read_mode == "dynamic":
+        read_rule = normalize_dynamic_rule(row.get("read_dynamic_rule"), row["title"])
+        item["read_rule"] = read_rule
+        item["read_current_token"] = compute_dynamic_token(row["title"], read_rule, now)
+        _, read_seconds = next_change(read_rule, row["title"], now)
+        item["read_deadline"] = int(now.timestamp()) + read_seconds
     return item
 
 
@@ -358,6 +376,7 @@ def _form_values(row: dict | None, defaults: dict | None = None) -> dict:
     dv = defaults or {}
     row = row or {}
     rule = normalize_dynamic_rule(row.get("dynamic_rule"), row.get("title") or dv.get("title") or "")
+    read_rule = normalize_dynamic_rule(row.get("read_dynamic_rule"), row.get("title") or dv.get("title") or "")
     retention = row.get("retention_days")
     if "retention_mode" in dv:
         retention_mode = dv["retention_mode"]
@@ -389,6 +408,14 @@ def _form_values(row: dict | None, defaults: dict | None = None) -> dict:
         "window": str(dv.get("window", rule["window"])),
         "retention_mode": retention_mode,
         "retention_days": str(retention_days_value),
+        "read_token_mode": dv.get("read_token_mode", row.get("read_token_mode") or "global"),
+        "read_token": dv.get("read_token", ""),
+        "read_clear_text": dv.get("read_clear_text", read_rule["clear_text"] if row else ""),
+        "read_date_tz": dv.get("read_date_tz", read_rule["date_tz"]),
+        "read_date_format": dv.get("read_date_format", read_rule["date_format"]),
+        "read_algorithm": dv.get("read_algorithm", read_rule["algorithm"]),
+        "read_token_length": str(dv.get("read_token_length", read_rule["token_length"])),
+        "read_window": str(dv.get("read_window", read_rule["window"])),
     }
     return values
 
@@ -405,12 +432,21 @@ def _render_title_form(
 ):
     now = now_tz()
     dynamic_preview = None
+    read_dynamic_preview = None
     if row and values.get("token_mode") == "dynamic":
         rule = normalize_dynamic_rule(row.get("dynamic_rule"), row["title"])
         _, seconds = next_change(rule, row["title"], now)
         dynamic_preview = {
             "token": compute_dynamic_token(row["title"], rule, now),
             "deadline": int(now.timestamp()) + seconds,
+        }
+    if row and values.get("read_token_mode") == "dynamic":
+        read_title = values.get("title") or row["title"]
+        read_rule = normalize_dynamic_rule(row.get("read_dynamic_rule"), read_title)
+        _, read_seconds = next_change(read_rule, read_title, now)
+        read_dynamic_preview = {
+            "token": compute_dynamic_token(read_title, read_rule, now),
+            "deadline": int(now.timestamp()) + read_seconds,
         }
     context = {
         "active": "titles",
@@ -423,6 +459,8 @@ def _render_title_form(
         "values": values,
         "form_action": "/admin/titles/new" if mode == "new" else f"/admin/titles/{row['id']}/edit",
         "dynamic_preview": dynamic_preview,
+        "read_dynamic_preview": read_dynamic_preview,
+        "masked_read_current_token": mask_token(row.get("read_token")) if row and row.get("read_token") else "",
         "timezone_options": TIMEZONE_OPTIONS,
         "date_format_options": DATE_FORMAT_OPTIONS,
         "algorithm_options": ALGORITHM_OPTIONS,
@@ -448,6 +486,8 @@ def _parse_and_validate_title(
     retention_mode = str(form.get("retention_mode") or "global").strip()
     retention_input = str(form.get("retention_days") or "").strip()
     retention_days: int | None = None
+    read_token_mode = str(form.get("read_token_mode") or "global").strip()
+    read_token_input = str(form.get("read_token") or "").strip()
 
     if not TITLE_RE.match(title):
         errors.append("标题标识只能包含字母、数字、- 和 _，长度 1~64。")
@@ -505,6 +545,34 @@ def _parse_and_validate_title(
         title or "title",
     )
 
+    # 查询 API Token：跟随全局 / 独立静态 / 独立动态
+    if read_token_mode not in ("global", "static", "dynamic"):
+        errors.append("查询 Token 模式无效。")
+        read_token_mode = "global"
+    read_token: str | None = None
+    read_rule: dict | None = None
+    if read_token_mode == "static":
+        if existing and (existing.get("read_token_mode") or "global") == "static" and not read_token_input:
+            read_token = existing.get("read_token")
+        elif not read_token_input:
+            read_token = generate_static_token()
+        else:
+            if len(read_token_input) < 16:
+                errors.append("静态查询 Token 至少 16 位，建议点击「生成随机 Token」。")
+            read_token = read_token_input
+    elif read_token_mode == "dynamic":
+        read_rule = normalize_dynamic_rule(
+            {
+                "clear_text": form.get("read_clear_text") or "",
+                "date_tz": form.get("read_date_tz") or "Asia/Shanghai",
+                "date_format": form.get("read_date_format") or "YYYYMMDD",
+                "algorithm": form.get("read_algorithm") or "HMAC-SHA256",
+                "token_length": form.get("read_token_length") or "32",
+                "window": form.get("read_window") or "1",
+            },
+            title or "title",
+        )
+
     data = {
         "title": title,
         "display_name": display_name,
@@ -517,6 +585,9 @@ def _parse_and_validate_title(
         "ip_list": ip_list if ip_policy != "none" else "",
         "dynamic_rule": rule if token_mode == "dynamic" else None,
         "retention_days": retention_days,
+        "read_token_mode": read_token_mode,
+        "read_token": read_token if read_token_mode == "static" else None,
+        "read_dynamic_rule": read_rule if read_token_mode == "dynamic" else None,
     }
     return data, errors
 
@@ -697,8 +768,31 @@ async def reveal_token_api(request: Request, title_id: int):
     return {"ok": True, "token": row["token"]}
 
 
+@router.get("/admin/titles/{title_id}/reveal-read-token")
+async def reveal_read_token_api(request: Request, title_id: int):
+    session = _session(request)
+    if not session:
+        return JSONResponse(status_code=401, content={"ok": False, "error": "unauthorized"})
+    store = request.app.state.store
+    try:
+        row = store.get_title_by_id(title_id)
+    except Exception:  # noqa: BLE001
+        row = None
+    if not row or not row.get("read_token"):
+        return JSONResponse(status_code=404, content={"ok": False, "error": "no static read token"})
+    return {"ok": True, "token": row["read_token"]}
+
+
 def _submitted_values(form) -> dict:
     return {
+        "read_token_mode": str(form.get("read_token_mode") or "global"),
+        "read_token": str(form.get("read_token") or "").strip(),
+        "read_clear_text": str(form.get("read_clear_text") or "").strip(),
+        "read_date_tz": str(form.get("read_date_tz") or "Asia/Shanghai"),
+        "read_date_format": str(form.get("read_date_format") or "YYYYMMDD"),
+        "read_algorithm": str(form.get("read_algorithm") or "HMAC-SHA256"),
+        "read_token_length": str(form.get("read_token_length") or "32"),
+        "read_window": str(form.get("read_window") or "1"),
         "title": str(form.get("title") or "").strip(),
         "display_name": str(form.get("display_name") or "").strip(),
         "enabled": form.get("enabled") in ("1", "on", "true"),
