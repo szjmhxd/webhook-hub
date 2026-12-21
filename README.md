@@ -1,21 +1,22 @@
 # Webhook Hub
 
-自建 Webhook 接收服务：接收任意来源的 HTTP 通知，按「标题」独立校验 Token（关闭 / 静态 / 动态）与 IP 黑白名单，原样落库 MySQL，并提供 Web 管理页面与只读查询 API。
+自建 Webhook 接收服务：接收任意来源的 HTTP 通知，按「会话」独立校验 Token（关闭 / 静态 / 动态）与 IP 黑白名单，原样落库 MySQL，并提供 Web 管理页面与只读查询 API。
 
 需求文档：[webhook服务需求文档.md](./webhook服务需求文档.md)
 
 ## 功能
 
-- **Webhook 接收**：`POST /hook/<标题>` 或 `POST /hook/<标题>/<token>`，任意 JSON / 表单 / 纯文本 body 原样保存；超过大小上限返回 413；写库失败返回 5xx。
-- **标题级独立配置**（Web 页面管理，保存即生效，无需改代码/重启）：
+- **Webhook 接收**：`POST /hook/<会话>` 或 `POST /hook/<会话>/<token>`，任意 JSON / 表单 / 纯文本 body 原样保存；超过大小上限返回 413；写库失败返回 5xx。
+- **会话级独立配置**（Web 页面管理，保存即生效，无需改代码/重启）：
   - Token 校验模式：`关闭` / `静态`（≥32 位随机串，可生成/轮换）/ `动态`
   - Token 传递方式：URL 路径 / `X-Webhook-Token` 请求头（可同时允许）
-  - 动态 Token 规则：默认 **HMAC-SHA256(密钥 = UTC+8 日期 YYYYMMDD, 明文 = 标题)**，小写十六进制取前 32 位，每天 00:00（Asia/Shanghai）更换；可按标题配置明文、时区、日期格式（天/小时/分钟）、算法、输出长度、容错窗口
+  - 动态 Token 规则：默认 **HMAC-SHA256(密钥 = UTC+8 日期 YYYYMMDD, 明文 = 会话)**，小写十六进制取前 32 位，每天 00:00（Asia/Shanghai）更换；可按会话配置明文、时区、日期格式（天/小时/分钟）、算法、输出长度、容错窗口
   - IP 黑白名单：单 IP 与 CIDR 网段；黑名单优先拒绝；默认信任 `X-Forwarded-For` 第一跳 / `X-Real-IP` / TCP 直连 IP
-- **Web 管理后台**（账号密码登录 + CSRF 保护）：消息分页列表、按来源/时间/关键字筛选、「今天 4 点后」等快捷范围、手动刷新与自动定时刷新（5 秒 / 10 秒 / 30 秒 / 1 分钟 / 5 分钟可调，偏好记在浏览器本地；编辑筛选或标签页不可见时自动暂停）、详情查看、删除、清理过期消息；标题管理（新增/编辑/停用/删除、脱敏展示 Token、动态 Token 倒计时）。
-- **只读查询 API**：`GET /api/messages`（供青龙定时脚本使用，也可用只读 MySQL 账号直连）。鉴权支持全局 `READ_API_TOKEN`（可查所有来源），也支持每个标题在编辑页单独设置「查询 API Token」：跟随全局 / 独立静态 / 独立动态（默认规则同动态接收 Token：明文=标题，密钥=UTC+8 日期 YYYYMMDD，HMAC-SHA256 前 32 位，规则可调）；标题独立 Token 只能查询带 `source=<该标题>` 的请求。
-- **自动清理**：每个标题可单独设置消息保留天数（跟随全局默认 30 天 / 自定义 1~3650 天 / 永久保留）；后台每小时检查一次，也可在「消息」页手动触发；标题删除后的残留消息按全局天数清理。
-- **日志脱敏**：访问日志中 `/hook/<标题>/<token>` 的 token 显示为 `***`；静态 Token 不在页面与日志中明文回显。
+- **Web 管理后台**（账号密码登录 + CSRF 保护）：消息分页列表、按来源/时间/关键字筛选、「今天 4 点后」等快捷范围、手动刷新与自动定时刷新（5 秒 / 10 秒 / 30 秒 / 1 分钟 / 5 分钟可调，偏好记在浏览器本地；编辑筛选或标签页不可见时自动暂停）、详情查看、删除、清理过期消息；会话管理（新增/编辑/停用/删除、脱敏展示 Token、动态 Token 倒计时）。
+- **消息展示**：JSON 消息里内嵌的图片（`data:image/...;base64` 或裸 base64 的 JPEG/PNG/GIF/WEBP，如 BetterGI 的 `screenshot` 字段）会自动在列表显示缩略图、详情页显示原图，原始内容中省略 base64；每个会话可配置「关键字段」（逗号分隔，支持 `data.title` 这类点路径），消息列表与详情页突出展示这些字段的值。
+- **只读查询 API**：`GET /api/messages`（供青龙定时脚本使用，也可用只读 MySQL 账号直连）。鉴权支持全局 `READ_API_TOKEN`（可查所有会话），也支持每个会话在编辑页单独设置「查询 API Token」：仅全局 Token / 独立静态 / 独立动态（默认规则同动态接收 Token：明文=会话标识，密钥=UTC+8 日期 YYYYMMDD，HMAC-SHA256 前 32 位，规则可调）；会话独立 Token 只能查询带 `source=<该会话标识>` 的请求。「仅全局 Token」不会使用接收消息的 Token，全局 `READ_API_TOKEN` 未配置时无法查询。
+- **自动清理**：每个会话可单独设置消息保留天数（跟随全局默认 30 天 / 自定义 1~3650 天 / 永久保留）；后台每小时检查一次，也可在「消息」页手动触发；会话删除后的残留消息按全局天数清理。
+- **日志脱敏**：访问日志中 `/hook/<会话>/<token>` 的 token 显示为 `***`；静态 Token 不在页面与日志中明文回显。
 
 ## 目录结构
 
@@ -26,6 +27,7 @@ app/
   db.py              MySQL 连接池与数据访问（messages / titles）
   security.py        静态/动态 Token 计算与校验
   ip_policy.py       IP 黑白名单与客户端 IP 解析
+  message_view.py    消息 JSON 关键字段与内嵌图片解析
   web_auth.py        管理后台会话 Cookie、CSRF
   routes/hook.py     POST /hook/...
   routes/admin.py    /admin 管理后台
@@ -34,7 +36,7 @@ app/
   static/            app.css / app.js
 sql/schema.sql       表结构（启动时也会自动 CREATE TABLE IF NOT EXISTS）
 qinglong/            青龙每日奖励检查脚本
-tests/               pytest 自动化测试（51 项）
+tests/               pytest 自动化测试（63 项）
 ```
 
 ## 快速开始（NAS / Docker）
@@ -118,17 +120,17 @@ curl -s http://127.0.0.1:8787/api/health   # version 变为新短 commit 即上�
 | `ADMIN_PASSWORD` | — | 管理后台密码（必填） |
 | `SESSION_SECRET` | — | 会话 Cookie 签名密钥（必填，≥16 位随机串） |
 | `SESSION_MAX_AGE` | `43200` | 登录会话有效期（秒） |
-| `READ_API_TOKEN` | 空 | 全局只读查询 API 的 Token（可查所有来源）；留空则全局通道关闭，仍可使用标题独立查询 Token |
+| `READ_API_TOKEN` | 空 | 全局只读查询 API 的 Token（可查所有来源）；留空则全局通道关闭，仍可使用会话独立查询 Token |
 | `MAX_BODY_MB` | `2` | body 大小上限（MB，1~5） |
 | `TRUST_PROXY_HEADERS` | `true` | 是否信任 `X-Forwarded-For` / `X-Real-IP`（局域网有代理时保持 true） |
-| `RETENTION_DAYS` | `30` | 默认保留天数（未单独设置保留规则的标题/已删除标题的残留消息使用） |
+| `RETENTION_DAYS` | `30` | 默认保留天数（未单独设置保留规则的会话/已删除会话的残留消息使用） |
 | `CLEANUP_INTERVAL_SECONDS` | `3600` | 过期清理检查间隔（秒） |
 
 ## 使用流程
 
-### 1. 新建标题
+### 1. 新建会话
 
-登录后台 →「标题管理」→「新增标题」。例如标题 `bettergi`，静态 Token 留空自动生成：
+登录后台 →「会话管理」→「新增会话」。例如会话 `bettergi`，静态 Token 留空自动生成：
 
 - 接收 URL：`http://<NAS IP>:8787/hook/bettergi/<token>`
 - 列表页静态 Token 默认脱敏，点「复制完整 URL」即可复制真实地址。
@@ -150,7 +152,7 @@ curl -X POST "http://<NAS IP>:8787/hook/bettergi" \
   -H "X-Webhook-Token: <token>" -H "Content-Type: application/json" -d '{"a":1}'
 ```
 
-返回：正确 `200 {"ok":true}`；Token 错误/缺失 `401`；IP 被拒 `403`；标题不存在或已停用 `404`；body 超限 `413`。
+返回：正确 `200 {"ok":true}`；Token 错误/缺失 `401`；IP 被拒 `403`；会话不存在或已停用 `404`；body 超限 `413`。
 
 ### 4. 动态 Token（可选）
 
@@ -167,7 +169,7 @@ token = hmac.new(date_key.encode(), title.encode(), hashlib.sha256).hexdigest()[
 # 请求：POST http://<NAS IP>:8787/hook/bettergi/<token>
 ```
 
-后台「标题管理」会显示当前动态 Token 与下次更换倒计时，可直接复制。
+后台「会话管理」会显示当前动态 Token 与下次更换倒计时，可直接复制。
 
 ### 5. 只读查询 API
 
@@ -180,14 +182,14 @@ curl "http://<NAS IP>:8787/api/messages?source=bettergi&since=2026-12-18T04:00:0
 **查询 Token 的两种来源**（满足任一即可）：
 
 - **全局 `READ_API_TOKEN`**：可查询所有来源（`source` 可留空）；未配置时全局通道关闭。
-- **标题独立查询 Token**：在「标题管理 → 编辑 → 查询 API Token」按标题单独设置，三选一：跟随全局 / 静态 Token（生成、轮换、脱敏展示）/ 动态 Token（规则可调：明文、时区、日期格式、算法、长度、容错窗口，页面显示当前 Token 与倒计时）。独立 Token 必须带 `source=<该标题>` 才能查询，且只能查到该标题自己的消息。
+- **会话独立查询 Token**：在「会话管理 → 编辑 → 查询 API Token」按会话单独设置，三选一：仅全局 Token / 独立静态 / 独立动态（规则可调：明文、时区、日期格式、算法、长度、容错窗口，页面显示当前 Token 与倒计时）。独立 Token 必须带 `source=<该会话>` 才能查询，且只能查到该会话自己的消息；「仅全局 Token」表示只用部署环境变量 `READ_API_TOKEN` 查询，不会校验接收消息用的 Token。
 
 ```bash
-# 用标题独立静态查询 Token（放请求头，避免出现在 URL 里）
-curl -H "X-Read-Token: <该标题的查询Token>" \
+# 用会话独立静态查询 Token（放请求头，避免出现在 URL 里）
+curl -H "X-Read-Token: <该会话的查询Token>" \
   "http://<NAS IP>:8787/api/messages?source=bettergi&since=2026-12-18T04:00:00&keyword=已领取"
 
-# 青龙里把 WEBHOOK_READ_TOKEN 填为该标题的查询 Token（或全局 READ_API_TOKEN），WEBHOOK_SOURCE 填对应标题即可
+# 青龙里把 WEBHOOK_READ_TOKEN 填为该会话的查询 Token（或全局 READ_API_TOKEN），WEBHOOK_SOURCE 填对应会话即可
 ```
 
 ## 青龙每日奖励检查
@@ -204,9 +206,9 @@ curl -H "X-Read-Token: <该标题的查询Token>" \
 |---|---|---|---|
 | `WEBHOOK_DATA_MODE` | 否 | `api` | `api`（HTTP 只读 API）或 `mysql`（直连 MySQL，需 `pip3 install pymysql`） |
 | `WEBHOOK_API_BASE` | api 模式 | `http://host.docker.internal:8787` | Webhook Hub 地址 |
-| `WEBHOOK_READ_TOKEN` | api 模式 | — | 与 Webhook Hub 的 `READ_API_TOKEN` 一致 |
+| `WEBHOOK_READ_TOKEN` | api 模式 | — | 全局 `READ_API_TOKEN` 或对应会话的独立查询 Token |
 | `WEBHOOK_MYSQL_HOST/PORT/USER/PASSWORD/DATABASE` | mysql 模式 | 端口 3306 / 库 `webhook_hub` | 只读账号（`webhook_ro`） |
-| `WEBHOOK_SOURCE` | 否 | `bettergi` | 来源标题 |
+| `WEBHOOK_SOURCE` | 否 | `bettergi` | 来源会话 |
 | `WEBHOOK_KEYWORD_DAILY` | 否 | `daily.reward` | 关键字 1（同时匹配 `[daily.reward]`） |
 | `WEBHOOK_KEYWORD_CLAIMED` | 否 | `已领取` | 关键字 2 |
 | `XXXTUI_SMTP_SERVER` / `XXXTUI_SMTP_PORT` | 否 | `smtp.163.com` / `465` | SMTP 配置 |
@@ -222,7 +224,7 @@ curl -H "X-Read-Token: <该标题的查询Token>" \
 ```bash
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
-.venv\Scripts\python.exe -m pytest -q        # 51 passed
+.venv\Scripts\python.exe -m pytest -q        # 63 passed
 ```
 
 本地不带 `.env` 也可直接运行 `python -m app` 查看 `/healthz` 与登录页（数据库不可用时接口会明确报错，恢复后自动重连）。

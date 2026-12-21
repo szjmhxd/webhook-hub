@@ -1,9 +1,9 @@
 # 自建 Webhook 接收服务 需求文档
 
-- 版本：v1.3
-- 日期：2026-12-18
+- 版本：v1.7
+- 日期：2026-12-21
 - 关联项目：青龙（`E:\learn\青龙`）
-- 状态：已实现，待 NAS 线上部署验证
+- 状态：已实现并在 NAS 上线运行（持续迭代）
 
 ---
 
@@ -29,7 +29,7 @@ Windows（BetterGI 通知） → xxtui 推送平台（云端） → 青龙脚本
 
 1. 提供一个自托管（Docker）的 Webhook 接收服务，接收来自不同来源的 HTTP 通知并原样存入 MySQL。
 2. 提供 Web 管理页面，可分页查看/检索收到的消息。
-3. 默认只接受携带有效 Token 的请求，无 Token 或 Token 错误的请求拒绝；Token 校验方式、动态规则、IP 黑白名单均按标题独立可配。
+3. 默认只接受携带有效 Token 的请求，无 Token 或 Token 错误的请求拒绝；Token 校验方式、动态规则、IP 黑白名单均按会话独立可配。
 4. 支撑「每日奖励检查」业务：BetterGI 发来的「已领取」通知能被可靠落库，由青龙在每天 4 点业务日界后检查并邮件提醒。
 5. 架构可扩展：后续新增其它 webhook 来源时，只需新增一个来源/Token，不改服务代码。
 
@@ -59,34 +59,34 @@ Windows（BetterGI 通知） → xxtui 推送平台（云端） → 青龙脚本
 ### FR-1 Webhook 接收
 
 - 接收 `POST` 请求，支持任意来源的 JSON / 表单 / 纯文本 body，**不校验业务字段结构**，原样保存。
-- URL 形如 `POST /hook/<标题>` 或 `POST /hook/<标题>/<token>`，**URL 必须包含标题**（标题即来源标识，按路径区分来源）；标题及该标题下的各项设置见 FR-2。
-- 处理逻辑：标题匹配 → IP 策略 → 校验 Token → 写 MySQL → 返回 `200 {"ok":true}`；响应要快（建议 < 500ms），避免发送端超时。
+- URL 形如 `POST /hook/<会话>` 或 `POST /hook/<会话>/<token>`，**URL 必须包含会话**（会话即来源标识，按路径区分来源）；会话及该会话下的各项设置见 FR-2。
+- 处理逻辑：会话匹配 → IP 策略 → 校验 Token → 写 MySQL → 返回 `200 {"ok":true}`；响应要快（建议 < 500ms），避免发送端超时。
 - 记录字段至少包含：来源(source)、接收时间(Asia/Shanghai)、HTTP 方法、Content-Type、远端 IP、原始 body、可选的提取文本（用于关键字搜索）。
 - 写库失败返回 5xx 并记录日志，不静默丢数据。
 
-### FR-2 标题（Title）与鉴权
+### FR-2 会话（Title）与鉴权
 
-**核心概念：标题（Title）** = 一个 webhook 接收条目的唯一标识，出现在 URL 路径中（`/hook/<标题>/...`）。**每个标题的以下全部设置相互独立**，在 Web 页面配置，保存即生效，新增/修改/停用无需改代码、无需重启服务。
+**核心概念：会话（Title）** = 一个 webhook 接收条目的唯一标识，出现在 URL 路径中（`/hook/<会话>/...`）。**每个会话的以下全部设置相互独立**，在 Web 页面配置，保存即生效，新增/修改/停用无需改代码、无需重启服务。
 
 | 设置项 | 取值 | 说明 |
 |---|---|---|
-| 标题（title） | URL 安全短名（字母/数字/`-`/`_`，≤64 字符），唯一 | URL 必须包含标题，例如 `http://<NAS IP>:<端口>/hook/bettergi/<token>` |
+| 会话（title） | URL 安全短名（字母/数字/`-`/`_`，≤64 字符），唯一 | URL 必须包含会话，例如 `http://<NAS IP>:<端口>/hook/bettergi/<token>` |
 | 显示名 / 备注 | 任意文本 | 仅页面展示用，如「BetterGI 每日奖励」 |
-| 启用开关 | 启用 / 停用 | 停用后该标题的请求一律拒绝，不写库 |
+| 启用开关 | 启用 / 停用 | 停用后该会话的请求一律拒绝，不写库 |
 | Token 传递方式 | 路径 / 请求头 `X-Webhook-Token` / 两者均可 | 可分别开关。适配只能配 URL 的发送端（BetterGI：Token 放路径）和能配 Header 的发送端 |
 | Token 校验模式 | 关闭 / 静态 / 动态 | 关闭：不要求传 Token（**已确认允许**，默认仍为静态）；静态：固定 Token；动态：按规则实时计算 |
 | 静态 Token | ≥32 位随机串 | 可一键生成/轮换；页面脱敏显示，日志不打印 |
-| 动态 Token 规则 | 见下 | 每个标题独立一份规则 |
-| IP 黑白名单 | 不限制 / 白名单 / 黑名单 + 名单内容 | 名单支持单 IP 与 CIDR 网段，逗号或换行分隔；每个标题独立 |
+| 动态 Token 规则 | 见下 | 每个会话独立一份规则 |
+| IP 黑白名单 | 不限制 / 白名单 / 黑名单 + 名单内容 | 名单支持单 IP 与 CIDR 网段，逗号或换行分隔；每个会话独立 |
 
-**动态 Token 规则（每个标题可单独配置）**
+**动态 Token 规则（每个会话可单独配置）**
 
-- 默认规则：**明文 = 标题（title），密钥 = UTC+8（Asia/Shanghai）日期**，用密钥加密明文得到密文作为 Token。
-- 默认算法（已选型）：**HMAC-SHA256**，`token = hex( HMAC-SHA256( key = "YYYYMMDD"(Asia/Shanghai), msg = 标题 ) )`，小写十六进制，默认取前 32 位（16 字节），可配为完整 64 位。
-- 示例：标题 `bettergi`，日期 `2026-12-18` → 密钥 `20261218` → 明文 `bettergi` → 密文即当日 Token。
-- 时间粒度默认按「天」，每天 00:00（Asia/Shanghai，与业务日界 04:00 同为 UTC+8）自动更换；无需在服务端存储密钥，Token 由标题与日期实时算出。
-- 可配参数（每个标题独立，默认值如上）：
-  - `clear_text`：明文来源，默认标题（可改为自定义字符串）
+- 默认规则：**明文 = 会话（title），密钥 = UTC+8（Asia/Shanghai）日期**，用密钥加密明文得到密文作为 Token。
+- 默认算法（已选型）：**HMAC-SHA256**，`token = hex( HMAC-SHA256( key = "YYYYMMDD"(Asia/Shanghai), msg = 会话 ) )`，小写十六进制，默认取前 32 位（16 字节），可配为完整 64 位。
+- 示例：会话 `bettergi`，日期 `2026-12-18` → 密钥 `20261218` → 明文 `bettergi` → 密文即当日 Token。
+- 时间粒度默认按「天」，每天 00:00（Asia/Shanghai，与业务日界 04:00 同为 UTC+8）自动更换；无需在服务端存储密钥，Token 由会话与日期实时算出。
+- 可配参数（每个会话独立，默认值如上）：
+  - `clear_text`：明文来源，默认会话（可改为自定义字符串）
   - `date_tz`：日期时区，默认 `Asia/Shanghai`（UTC+8）
   - `date_format`：密钥日期格式，默认 `YYYYMMDD`（可选 `YYYY-MM-DD`、`YYYYMMDDHH` 等，按需支持到小时/分钟）
   - `algorithm`：`HMAC-SHA256`（默认）/ `HMAC-SHA1`
@@ -94,18 +94,18 @@ Windows（BetterGI 通知） → xxtui 推送平台（云端） → 青龙脚本
 - 校验：收到 Token 后按当前时间（及容错窗口内的相邻周期，默认 ±1 天，可关闭）计算比对，任一命中即通过；缺失/不匹配返回 401，不写库。
 - 页面提供「当前动态 Token + 下次变更倒计时」展示与一键复制，便于给发送端配置和自测；不发日志、不回显在访问日志中。
 
-**IP 黑白名单判定（每个标题独立，在 Token 校验之前执行）**
+**IP 黑白名单判定（每个会话独立，在 Token 校验之前执行）**
 
 - 黑名单命中 → 拒绝 403；启用白名单且来源 IP 不在名单内 → 拒绝 403；均不写库。
 - 默认取 TCP 直连远端 IP；**默认信任反向代理头**（`X-Forwarded-For` / `X-Real-IP`），因为通常经过局域网代理，且电脑和 NAS 上可能开着其他代理未关闭。
 - 客户端 IP 解析顺序：`X-Forwarded-For` 第一个 IP → `X-Real-IP` → TCP 直连远端 IP；白名单/黑名单基于解析后的客户端 IP 判定。
 - 是否信任代理头做成全局开关，默认开启（可关闭）。
 
-**校验顺序**：标题存在且启用 → IP 策略 → Token 校验（模式为「关闭」则跳过）→ 写库 → 返回 200。错误 Token 返回 401，IP 拒绝 403，标题不存在或已停用返回 404，均不写库。
+**校验顺序**：会话存在且启用 → IP 策略 → Token 校验（模式为「关闭」则跳过）→ 写库 → 返回 200。错误 Token 返回 401，IP 拒绝 403，会话不存在或已停用返回 404，均不写库。
 
 ### FR-3 存储（MySQL）
 
-- 数据落 NAS 现有 MySQL，独立库（如 `webhook_hub`）+ 表 `messages`（消息）与 `titles`（标题配置）。
+- 数据落 NAS 现有 MySQL，独立库（如 `webhook_hub`）+ 表 `messages`（消息）与 `titles`（会话配置）。
 - 建议表结构：
 
 ```sql
@@ -123,12 +123,12 @@ CREATE TABLE messages (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 ```
 
-- 标题配置表（FR-2 每个标题的独立设置，一行一个标题；`messages.source` 对应 `titles.title`）：
+- 会话配置表（FR-2 每个会话的独立设置，一行一个会话；`messages.source` 对应 `titles.title`）：
 
 ```sql
 CREATE TABLE titles (
   id              BIGINT AUTO_INCREMENT PRIMARY KEY,
-  title           VARCHAR(64)  NOT NULL UNIQUE COMMENT 'URL 路径中的标题标识',
+  title           VARCHAR(64)  NOT NULL UNIQUE COMMENT 'URL 路径中的会话标识',
   display_name    VARCHAR(128) COMMENT '显示名/备注',
   enabled         TINYINT(1)   NOT NULL DEFAULT 1,
   token_mode      ENUM('off','static','dynamic') NOT NULL DEFAULT 'static' COMMENT 'Token 校验模式',
@@ -154,14 +154,14 @@ CREATE TABLE titles (
   - 详情：查看完整 body / 原始 JSON。
   - 可选：删除单条/批量清理。
 - Web 页面本身需要登录保护（账号密码或管理员 Token），防止局域网内无权限查看。
-- 标题管理（每个标题独立配置）：新增/编辑/停用/删除标题；设置 Token 传递方式（路径 / 请求头）、Token 校验模式（关闭/静态/动态）、静态 Token（生成/轮换）、动态 Token 规则（明文来源、日期时区/格式、算法、输出长度、容错窗口）、IP 黑白名单；保存即生效。
-- 页面展示每个标题的完整接收 URL（便于复制给发送端）、当前动态 Token 及下次变更倒计时；静态 Token 默认脱敏显示。
+- 会话管理（每个会话独立配置）：新增/编辑/停用/删除会话；设置 Token 传递方式（路径 / 请求头）、Token 校验模式（关闭/静态/动态）、静态 Token（生成/轮换）、动态 Token 规则（明文来源、日期时区/格式、算法、输出长度、容错窗口）、IP 黑白名单；保存即生效。
+- 页面展示每个会话的完整接收 URL（便于复制给发送端）、当前动态 Token 及下次变更倒计时；静态 Token 默认脱敏显示。
 - 响应式不强求，桌面浏览器可用即可。
 
 ### FR-5 数据保留与清理
 
 - 支持配置保留天数（默认建议 30 天），定时或查询时清理过期数据。
-- 保留规则按标题独立设置（每个「会话/来源」单独配置）：跟随全局 / 自定义 N 天 / 永久保留；未单独设置的标题与已删除标题的残留消息按全局天数清理，定时清理与手动清理使用同一套规则。
+- 保留规则按会话独立设置（每个「会话/来源」单独配置）：跟随全局 / 自定义 N 天 / 永久保留；未单独设置的会话与已删除会话的残留消息按全局天数清理，定时清理与手动清理使用同一套规则。
 - 每日奖励判断所需的当天数据必须可靠保留（至少覆盖 4 点日界前一天的余量）。
 
 ### FR-6 查询接口（供青龙脚本）
@@ -170,7 +170,7 @@ CREATE TABLE titles (
 
 - **A. 青龙直接查 MySQL**：青龙脚本用只读账号执行 SQL：查 `received_at >= 今天 04:00` 且 `text_content LIKE '%…%'` 的记录。
 - **B. HTTP 只读 API**：`GET /api/messages?source=&since=&keyword=&token=<read_token>`，青龙用 `requests` 调用。
-- **查询鉴权（v1.6）**：全局 `READ_API_TOKEN` 可查所有来源；每个标题可独立设置查询 Token：跟随全局 / 静态 / 动态（默认规则同动态接收 Token），独立 Token 仅限查询 `source=<该标题>` 的消息。Token 可通过 `?token=`、`X-Read-Token` 或 `Authorization: Bearer` 传递。
+- **查询鉴权（v1.6）**：全局 `READ_API_TOKEN` 可查所有来源；每个会话可独立设置查询 Token：跟随全局 / 静态 / 动态（默认规则同动态接收 Token），独立 Token 仅限查询 `source=<该会话>` 的消息。Token 可通过 `?token=`、`X-Read-Token` 或 `Authorization: Bearer` 传递。
 
 ### FR-7 每日奖励检查（青龙侧）
 
@@ -193,7 +193,7 @@ CREATE TABLE titles (
 |---|---|
 | 部署 | Docker 单容器优先，提供 `docker-compose.yml`；接入现有 MySQL（同一 Docker 网络或 host 内网地址）；一条命令启动 |
 | 资源 | 常驻内存尽量 < 200MB（自建轻量方案）；CPU 占用可忽略 |
-| 安全 | 默认写入必须 Token 校验（每个标题可设为静态/动态/关闭）；支持按标题配置 IP 黑白名单；Web/API 需鉴权；Token 不回显在日志和页面明文里（静态 Token 脱敏）；默认仅局域网访问，不直接暴露公网 |
+| 安全 | 默认写入必须 Token 校验（每个会话可设为静态/动态/关闭）；支持按会话配置 IP 黑白名单；Web/API 需鉴权；Token 不回显在日志和页面明文里（静态 Token 脱敏）；默认仅局域网访问，不直接暴露公网 |
 | 可靠性 | 容器 `restart: unless-stopped`；异常日志清晰；数据库断开后能自动重连 |
 | 可维护性 | 配置走环境变量（端口、MySQL 连接、Token、保留天数、Web 登录口令）；数据在 MySQL 可随时备份 |
 | 兼容性 | 能接任意 JSON 结构的 webhook；对 body 大小做合理上限（如 1~5MB，可配置） |
@@ -229,9 +229,9 @@ CREATE TABLE titles (
 
 - [ ] `docker compose up -d` 后服务正常运行，容器重启后数据不丢。
 - [ ] 使用正确 Token 的 POST 请求被写入 MySQL，返回 200；无 Token / 错误 Token 返回 401/403 且不写库。
-- [ ] 每个标题的 Token 传递方式、校验模式（关闭/静态/动态）、动态规则、IP 黑白名单独立生效，修改一个标题不影响其它标题。
-- [ ] URL 必须包含标题（`/hook/<标题>/...`），不存在的标题或已停用标题返回 404 且不写库。
-- [ ] 动态 Token：按「标题明文 + UTC+8 日期密钥 + HMAC-SHA256」规则计算且在当前日期（含容错窗口）内的 Token 通过，错误或缺失返回 401 且不写库；页面显示当前动态 Token 和下次变更倒计时。
+- [ ] 每个会话的 Token 传递方式、校验模式（关闭/静态/动态）、动态规则、IP 黑白名单独立生效，修改一个会话不影响其它会话。
+- [ ] URL 必须包含会话（`/hook/<会话>/...`），不存在的会话或已停用会话返回 404 且不写库。
+- [ ] 动态 Token：按「会话明文 + UTC+8 日期密钥 + HMAC-SHA256」规则计算且在当前日期（含容错窗口）内的 Token 通过，错误或缺失返回 401 且不写库；页面显示当前动态 Token 和下次变更倒计时。
 - [ ] IP 黑白名单：黑名单命中或白名单外来源返回 403 且不写库。
 - [ ] 浏览器打开 Web 页面需登录，能分页查看消息、按来源/时间/关键字筛选、查看完整内容。
 - [ ] BetterGI 测试通知能被接收并出现在页面和 MySQL 中，中文无乱码。
@@ -255,8 +255,8 @@ CREATE TABLE titles (
 
 **已确认（原待确认问题 9~11）**
 
-- Token 校验模式「关闭」：**允许**，每个标题可自行开启；默认仍为静态。
-- 动态 Token 默认规则：**明文 = 标题，密钥 = UTC+8 日期，算法 HMAC-SHA256**（小写十六进制，默认取前 32 位）；可按标题配置明文、日期时区/格式、算法、输出长度、容错窗口。
+- Token 校验模式「关闭」：**允许**，每个会话可自行开启；默认仍为静态。
+- 动态 Token 默认规则：**明文 = 会话，密钥 = UTC+8 日期，算法 HMAC-SHA256**（小写十六进制，默认取前 32 位）；可按会话配置明文、日期时区/格式、算法、输出长度、容错窗口。
 - IP 黑白名单支持 CIDR 网段；**默认信任反向代理头**（`X-Forwarded-For` / `X-Real-IP`），解析顺序 XFF 第一个 IP → X-Real-IP → TCP 直连 IP；信任开关默认开启，可关闭。
 
 ---
@@ -271,6 +271,9 @@ CREATE TABLE titles (
 - 管理后台页面使用 apple-design-skill 构建，对比度已通过 `scripts/contrast.mjs` 校验。
 - 自动更新（v1.4）：参考 <https://szjmhxd.github.io/posts/b7f3c9d2/> —— GitHub Actions（`.github/workflows/build-and-push.yml`）在 push main / tag v* 时用 buildx 构建镜像并推送 GHCR（`ghcr.io/szjmhxd/webhook-hub`，标签 `latest` / `main` / 裸短 commit，2026-12-18 首次构建成功，当前包因仓库公开而匿名可拉取），构建参数 `BUILD_VERSION=<短commit>` 注入镜像，`/api/health`（与 `/healthz` 同）返回 `{"ok":true,"version":"<短commit>","db":true}`，管理页与登录页页脚同步显示版本；NAS 上 `docker-compose.yml` 运行 `ghcr.io/szjmhxd/webhook-hub:latest` + `containrrr/watchtower`（`WATCHTOWER_LABEL_ENABLE=true` + 容器 label `com.centurylinklabs.watchtower.enable=true`，`WATCHTOWER_POLL_INTERVAL=300`、`WATCHTOWER_CLEANUP=true`、`DOCKER_API_VERSION=1.44`；compose 中保留了私有包凭据挂载的注释备用），并带 `/api/health` healthcheck 与 json-file 日志轮转。仓库 Workflow 默认权限已设为 Read and write。日常更新流程：`git push` → Actions 约 1 分钟构建 → 最多 5 分钟 watchtower 自动拉新重启，`curl /api/health` 看 version 变化验证；手动触发 `docker exec webhook-hub-watchtower /watchtower --run-once`。
 - 消息列表刷新（v1.5）：消息页支持手动刷新（保留筛选条件）与自动定时刷新，频率 5 秒 / 10 秒 / 30 秒 / 1 分钟 / 5 分钟可调，偏好保存在浏览器 localStorage；编辑筛选或标签页不可见时自动暂停。
-- 标题级消息保留（v1.5）：`titles.retention_days`（NULL=跟随全局，0=永久保留，>0=单独天数；旧库启动时自动 ALTER TABLE 补列），标题编辑页新增「消息保留」分段选择，标题列表展示保留徽章；定时清理与手动「清理过期消息」均按该规则执行，标题删除后其残留消息回退按全局天数清理。
-- 标题级查询 Token（v1.6）：`titles` 新增 `read_token_mode`（global/static/dynamic，旧库启动自动补列）、`read_token`、`read_dynamic_rule`；标题编辑页新增「查询 API Token」一节（静态可生成/轮换/显示当前值，动态可配规则并显示当前 Token 与倒计时）；`GET /api/messages` 校验顺序：全局 READ_API_TOKEN（任意来源）→ 指定 source 对应标题的独立静态/动态查询 Token；仅配置标题 Token 时无 source 请求返回 503，错误 Token 返回 401。
+- 会话级消息保留（v1.5）：`titles.retention_days`（NULL=跟随全局，0=永久保留，>0=单独天数；旧库启动时自动 ALTER TABLE 补列），会话编辑页新增「消息保留」分段选择，会话列表展示保留徽章；定时清理与手动「清理过期消息」均按该规则执行，会话删除后其残留消息回退按全局天数清理。
+- 会话级查询 Token（v1.6）：`titles` 新增 `read_token_mode`（global/static/dynamic，旧库启动自动补列）、`read_token`、`read_dynamic_rule`；会话编辑页新增「查询 API Token」一节（静态可生成/轮换/显示当前值，动态可配规则并显示当前 Token 与倒计时）；`GET /api/messages` 校验顺序：全局 READ_API_TOKEN（任意来源）→ 指定 source 对应会话的独立静态/动态查询 Token；仅配置会话 Token 时无 source 请求返回 503，错误 Token 返回 401。
+- 会话命名与查询 Token 说明（v1.7）：界面与文档将「标题」统一改称「会话」（路由 `/admin/titles` 与数据库表 `titles` 保持兼容不变）；查询 API Token 的「跟随全局」更名为「仅全局 Token」，并明确它只使用部署环境变量 `READ_API_TOKEN`、不会校验接收消息用的 Token，未配置全局 Token 时该模式无法查询。
+- 内嵌图片展示（v1.7）：消息 JSON 中 `data:image/...;base64` 或裸 base64 的 JPEG/PNG/GIF/WEBP（如 BetterGI 的 `screenshot` 字段）会自动在消息列表显示缩略图、详情页显示原图（`GET /admin/messages/{id}/images/{index}`，仅登录后可访问）；原始内容区省略 base64，图片接口带 `X-Content-Type-Options: nosniff`。
+- 会话级关键字段（v1.7）：`titles.display_fields` JSON 数组（旧库启动自动补列），会话编辑页「消息展示」可配置最多 12 个字段路径（逗号分隔，支持 `data.title`、`items.0.name` 等点路径，并提示最近一条消息包含的字段）；消息列表与详情页突出展示这些字段的值，底层通过 MySQL `JSON_EXTRACT` 仅取所需字段，不把完整 body 拉回应用层。测试增至 63 项。
 - 待 NAS 部署后确认：反向代理/HTTPS、MySQL 实际连接信息、BetterGI 真实推送样本关键字校准、NAS 上 watchtower 自动拉取重启实测。
