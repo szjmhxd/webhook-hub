@@ -8,9 +8,10 @@ from datetime import datetime, timedelta
 from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Form, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from ..ip_policy import resolve_client_ip, validate_ip_list
+from ..message_view import clean_summary, extract_images
 from ..security import (
     compute_dynamic_token,
     generate_static_token,
@@ -189,6 +190,11 @@ async def messages_page(
         log.error("查询消息列表失败: %s", exc)
         error_text = "数据库暂时不可用，请稍后重试。"
 
+    for m in messages:
+        m["summary"] = clean_summary(m.get("summary"))
+        m["has_image"] = bool(m.get("has_image"))
+        m.setdefault("key_fields", [])
+
     total_pages = max(1, math.ceil(total / PER_PAGE))
     if page > total_pages and total > 0:
         page = total_pages
@@ -248,10 +254,50 @@ async def message_detail(request: Request, message_id: int):
         return RedirectResponse(url="/admin", status_code=303)
     if not message:
         return RedirectResponse(url="/admin", status_code=303)
+    images = [
+        {"field": img["field"], "mime": img["mime"], "size": img["size"]}
+        for img in extract_images(message.get("body"))
+    ]
     return templates.TemplateResponse(
         request,
         "message_detail.html",
-        {"active": "messages", "session": session, "notice": None, "error": None, "message": message, "back_query": ""},
+        {
+            "active": "messages",
+            "session": session,
+            "notice": None,
+            "error": None,
+            "message": message,
+            "images": images,
+            "back_query": "",
+        },
+    )
+
+
+@router.get("/admin/messages/{message_id}/images/{image_index}")
+async def message_image(request: Request, message_id: int, image_index: int):
+    """返回消息里内嵌的第 image_index 张图片（仅登录后可访问）。"""
+    session = _session(request)
+    if not session:
+        return JSONResponse(status_code=401, content={"ok": False, "error": "unauthorized"})
+    store = request.app.state.store
+    try:
+        message = store.get_message(message_id)
+    except Exception as exc:  # noqa: BLE001
+        log.error("读取消息 %s 图片失败: %s", message_id, exc)
+        return JSONResponse(status_code=503, content={"ok": False, "error": "storage unavailable"})
+    if not message:
+        return JSONResponse(status_code=404, content={"ok": False, "error": "not found"})
+    images = extract_images(message.get("body"))
+    if image_index < 0 or image_index >= len(images):
+        return JSONResponse(status_code=404, content={"ok": False, "error": "image not found"})
+    img = images[image_index]
+    return Response(
+        content=img["bytes"],
+        media_type=img["mime"],
+        headers={
+            "Cache-Control": "private, max-age=31536000, immutable",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 

@@ -43,8 +43,25 @@
   </div>
 </section>
 
-<p class="list-section-header">原始内容（body）</p>
-<pre class="code-block" id="raw-body">{{ message.body|pretty_json if message.body else '（空）' }}</pre>
+{% if images %}
+<p class="list-section-header">内嵌图片（{{ images|length }}）</p>
+<section class="card" aria-label="内嵌图片">
+  <div class="image-grid">
+    {% for img in images %}
+    <figure class="image-card">
+      <a href="/admin/messages/{{ message.id }}/images/{{ loop.index0 }}" target="_blank" rel="noopener">
+        <img src="/admin/messages/{{ message.id }}/images/{{ loop.index0 }}" alt="{{ img.field }} 图片（{{ img.mime }}）" loading="lazy" decoding="async">
+      </a>
+      <figcaption class="t-footnote t-secondary">{{ img.field }} · {{ img.mime }} · {{ img.size|fmt_bytes }}</figcaption>
+    </figure>
+    {% endfor %}
+  </div>
+  <p class="field-hint mt-3">点击图片可在新标签页查看原图。</p>
+</section>
+{% endif %}
+
+<p class="list-section-header">原始内容（body{% if images %}，已省略图片数据{% endif %}）</p>
+<pre class="code-block" id="raw-body">{{ message.body|pretty_json_redacted if message.body else '（空）' }}</pre>
 
 {% if message.text_content and message.text_content != message.body %}
 <p class="list-section-header mt-4">提取文本（用于关键字搜索）</p>

@@ -7,6 +7,7 @@ from pathlib import Path
 from fastapi.templating import Jinja2Templates
 
 from . import __version__
+from .message_view import pretty_json_redacted
 from .security import mask_token
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -34,8 +35,11 @@ def fmt_dt(value) -> str:
         return str(value)
 
 
-def fmt_bytes(text: str | None) -> str:
-    size = len((text or "").encode("utf-8"))
+def fmt_bytes(text) -> str:
+    if isinstance(text, int):
+        size = text
+    else:
+        size = len((text or "").encode("utf-8"))
     if size < 1024:
         return f"{size} B"
     return f"{size / 1024:.1f} KB"
@@ -50,6 +54,7 @@ def app_version(request) -> str:
 
 templates.env.globals["app_version"] = app_version
 templates.env.filters["pretty_json"] = pretty_json
+templates.env.filters["pretty_json_redacted"] = pretty_json_redacted
 templates.env.filters["fmt_dt"] = fmt_dt
 templates.env.filters["fmt_bytes"] = fmt_bytes
 templates.env.globals["mask_token"] = mask_token

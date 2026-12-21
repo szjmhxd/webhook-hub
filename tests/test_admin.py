@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
+from app.message_view import body_has_image, clean_summary
 
 SECRET = "s" * 32
 PASSWORD = "admin-pass-123"
@@ -31,7 +32,9 @@ class FakeAdminStore:
     def list_titles(self):
         return self.titles
 
-    def list_messages(self, *, source=None, since=None, until=None, keyword=None, page=1, per_page=20):
+    def list_messages(
+        self, *, source=None, since=None, until=None, keyword=None, page=1, per_page=20, fields_by_source=None
+    ):
         rows = self.messages
         if source:
             rows = [m for m in rows if m["source"] == source]
@@ -48,9 +51,17 @@ class FakeAdminStore:
         for m in rows[start : start + per_page]:
             item = dict(m)
             summary = (m.get("text_content") or m.get("body") or "")[:200]
-            item["summary"] = summary
+            item["summary"] = clean_summary(summary)
+            item["has_image"] = body_has_image(m.get("body") or "")
+            item["key_fields"] = []
             page_rows.append(item)
         return page_rows, total
+
+    def get_title(self, title):
+        for t in self.titles:
+            if t.get("title") == title:
+                return t
+        return None
 
     def get_message(self, message_id):
         for m in self.messages:
@@ -199,3 +210,52 @@ def test_logout_clears_session():
     assert resp.headers["location"] == "/admin/login"
     again = client.get("/admin", follow_redirects=False)
     assert again.status_code == 303
+
+
+def _image_message():
+    import base64
+
+    img_bytes = b"\xff\xd8\xff\xe0" + b"\x00" * 120
+    b64 = base64.b64encode(img_bytes).decode("ascii")
+    body = (
+        '{"event":"group.start","result":0,"screenshot":"' + b64 + '","message":"done"}'
+    )
+    now = datetime.now()
+    return {
+        "id": 3,
+        "source": "bettergi",
+        "received_at": now,
+        "method": "POST",
+        "content_type": "application/json",
+        "remote_ip": "192.168.1.20",
+        "body": body,
+        "text_content": body,
+    }, img_bytes
+
+
+def test_message_detail_and_endpoint_show_embedded_image():
+    msg, img_bytes = _image_message()
+    client, _ = make_client(titles=[{"id": 1, "title": "bettergi", "display_name": "BetterGI", "display_fields": []}], messages=[msg])
+    login(client)
+
+    page = client.get("/admin")
+    assert 'class="msg-thumb"' in page.text
+    assert "/admin/messages/3/images/0" in page.text
+    assert "[图片/长数据]" in page.text  # 列表摘要不堆 base64
+
+    detail = client.get("/admin/messages/3")
+    assert detail.status_code == 200
+    assert "内嵌图片（1）" in detail.text
+    assert "/admin/messages/3/images/0" in detail.text
+    assert "已省略图片数据" in detail.text
+    assert img_bytes[:20].hex() not in detail.text
+    assert "已在上方展示" in detail.text  # 原始内容里 base64 被替换
+
+    img = client.get("/admin/messages/3/images/0")
+    assert img.status_code == 200
+    assert img.content == img_bytes
+    assert img.headers["content-type"] == "image/jpeg"
+    assert img.headers["x-content-type-options"] == "nosniff"
+
+    assert client.get("/admin/messages/3/images/1").status_code == 404
+    assert TestClient(client.app).get("/admin/messages/3/images/0").status_code == 401

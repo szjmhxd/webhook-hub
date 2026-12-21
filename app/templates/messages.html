@@ -91,6 +91,9 @@
         <span class="msg-summary">{{ m.summary if m.summary else '（空内容）' }}</span>
         <span class="msg-meta">{{ m.method }} · {{ m.remote_ip or '未知 IP' }}</span>
       </span>
+      {% if m.has_image %}
+      <span class="msg-thumb"><img src="/admin/messages/{{ m.id }}/images/0" alt="消息内嵌图片" loading="lazy" decoding="async"></span>
+      {% endif %}
       <span class="chevron" aria-hidden="true">›</span>
     </a>
     {% endfor %}

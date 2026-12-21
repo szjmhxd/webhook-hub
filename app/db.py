@@ -345,7 +345,10 @@ class Store:
                 cur.execute(
                     f"""
                     SELECT id, source, received_at, method, content_type, remote_ip,
-                           LEFT(COALESCE(text_content, body), 200) AS summary
+                           LEFT(COALESCE(text_content, body), 200) AS summary,
+                           (body LIKE '%/9j/%' OR body LIKE '%iVBORw0KGgo%'
+                            OR body LIKE '%R0lGOD%' OR body LIKE '%UklGR%'
+                            OR body LIKE '%data:image/%') AS has_image
                     FROM messages {clause}
                     ORDER BY received_at DESC, id DESC
                     LIMIT %s OFFSET %s
