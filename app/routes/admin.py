@@ -11,7 +11,14 @@ from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from ..ip_policy import resolve_client_ip, validate_ip_list
-from ..message_view import clean_summary, extract_images
+from ..message_view import (
+    clean_summary,
+    extract_images,
+    extract_key_fields,
+    format_display_fields,
+    top_level_json_keys,
+    validate_display_fields,
+)
 from ..security import (
     compute_dynamic_token,
     generate_static_token,
@@ -178,6 +185,11 @@ async def messages_page(
     total = 0
     try:
         titles = store.list_titles()
+        fields_by_source = {
+            t["title"]: t.get("display_fields") or []
+            for t in titles
+            if t.get("display_fields")
+        }
         messages, total = store.list_messages(
             source=source or None,
             since=since_dt,
@@ -185,6 +197,7 @@ async def messages_page(
             keyword=keyword or None,
             page=page,
             per_page=PER_PAGE,
+            fields_by_source=fields_by_source or None,
         )
     except Exception as exc:  # noqa: BLE001
         log.error("查询消息列表失败: %s", exc)
@@ -258,6 +271,17 @@ async def message_detail(request: Request, message_id: int):
         {"field": img["field"], "mime": img["mime"], "size": img["size"]}
         for img in extract_images(message.get("body"))
     ]
+    display_fields: list[str] = []
+    get_title = getattr(store, "get_title", None)
+    if get_title:
+        try:
+            title_row = get_title(message.get("source") or "")
+        except Exception as exc:  # noqa: BLE001
+            log.error("读取消息 %s 所属会话配置失败: %s", message_id, exc)
+            title_row = None
+        if title_row:
+            display_fields = title_row.get("display_fields") or []
+    key_fields = extract_key_fields(message.get("body"), display_fields, max_len=None)
     return templates.TemplateResponse(
         request,
         "message_detail.html",
@@ -268,6 +292,8 @@ async def message_detail(request: Request, message_id: int):
             "error": None,
             "message": message,
             "images": images,
+            "key_fields": key_fields,
+            "display_fields": display_fields,
             "back_query": "",
         },
     )
@@ -398,6 +424,8 @@ def _enrich_title(row: dict, base_url: str, now: datetime, global_retention_days
         "static": "独立静态",
         "dynamic": "独立动态",
     }.get(read_mode, read_mode)
+    item["display_fields"] = row.get("display_fields") or []
+    item["display_fields_text"] = "、".join(item["display_fields"])
     item["read_current_token"] = None
     item["read_masked_token"] = ""
     item["read_deadline"] = None
@@ -462,6 +490,7 @@ def _form_values(row: dict | None, defaults: dict | None = None) -> dict:
         "read_algorithm": dv.get("read_algorithm", read_rule["algorithm"]),
         "read_token_length": str(dv.get("read_token_length", read_rule["token_length"])),
         "read_window": str(dv.get("read_window", read_rule["window"])),
+        "display_fields": dv.get("display_fields", format_display_fields(row.get("display_fields") or [])),
     }
     return values
 
@@ -494,6 +523,17 @@ def _render_title_form(
             "token": compute_dynamic_token(read_title, read_rule, now),
             "deadline": int(now.timestamp()) + read_seconds,
         }
+    suggested_fields: list[str] = []
+    if row:
+        store = request.app.state.store
+        list_full = getattr(store, "list_messages_full", None)
+        if callable(list_full):
+            try:
+                latest = list_full(source=row.get("title"), limit=1)
+                if latest:
+                    suggested_fields = top_level_json_keys(latest[0].get("body"))
+            except Exception as exc:  # noqa: BLE001
+                log.warning("读取会话 %s 最近消息字段失败: %s", row.get("title"), exc)
     context = {
         "active": "titles",
         "session": session,
@@ -503,6 +543,7 @@ def _render_title_form(
         "mode": mode,
         "row": row,
         "values": values,
+        "suggested_fields": suggested_fields,
         "form_action": "/admin/titles/new" if mode == "new" else f"/admin/titles/{row['id']}/edit",
         "dynamic_preview": dynamic_preview,
         "read_dynamic_preview": read_dynamic_preview,
@@ -534,6 +575,10 @@ def _parse_and_validate_title(
     retention_days: int | None = None
     read_token_mode = str(form.get("read_token_mode") or "global").strip()
     read_token_input = str(form.get("read_token") or "").strip()
+    display_fields_raw = str(form.get("display_fields") or "").strip()
+    display_fields, field_error = validate_display_fields(display_fields_raw)
+    if field_error:
+        errors.append(field_error)
 
     if not TITLE_RE.match(title):
         errors.append("会话标识只能包含字母、数字、- 和 _，长度 1~64。")
@@ -634,6 +679,7 @@ def _parse_and_validate_title(
         "read_token_mode": read_token_mode,
         "read_token": read_token if read_token_mode == "static" else None,
         "read_dynamic_rule": read_rule if read_token_mode == "dynamic" else None,
+        "display_fields": display_fields,
     }
     return data, errors
 
@@ -856,4 +902,5 @@ def _submitted_values(form) -> dict:
         "window": str(form.get("window") or "1"),
         "retention_mode": str(form.get("retention_mode") or "global"),
         "retention_days": str(form.get("retention_days") or ""),
+        "display_fields": str(form.get("display_fields") or "").strip(),
     }

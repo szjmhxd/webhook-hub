@@ -43,6 +43,20 @@
   </div>
 </section>
 
+{% if key_fields %}
+<p class="list-section-header">关键字段</p>
+<section class="card" aria-label="关键字段">
+  <dl class="kv-grid">
+    {% for kf in key_fields %}
+    <div class="kv-item">
+      <dt>{{ kf.label }}</dt>
+      <dd>{{ kf.value }}</dd>
+    </div>
+    {% endfor %}
+  </dl>
+</section>
+{% endif %}
+
 {% if images %}
 <p class="list-section-header">内嵌图片（{{ images|length }}）</p>
 <section class="card" aria-label="内嵌图片">

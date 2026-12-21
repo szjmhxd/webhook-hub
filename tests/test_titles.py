@@ -364,3 +364,39 @@ def test_title_read_token_modes():
     # 未登录不能读取独立查询 Token
     anon = TestClient(client.app)
     assert anon.get(f"/admin/titles/{row['id']}/reveal-read-token").status_code == 401
+
+
+def test_title_display_fields_settings():
+    client, store = make_client()
+    login(client)
+
+    # 默认不展示关键字段
+    resp = create_static_title(client, title="plain")
+    assert resp.status_code == 303
+    assert store.titles[0]["display_fields"] == []
+
+    # 保存逗号分隔的字段路径，自动去重
+    resp = create_static_title(client, title="with-fields", display_fields="event, result，message, event")
+    assert resp.status_code == 303
+    assert store.titles[1]["display_fields"] == ["event", "result", "message"]
+    page = client.get("/admin/titles")
+    assert "关键字段：event、result、message" in page.text
+
+    # 编辑页回填关键字段
+    edit = client.get(f"/admin/titles/{store.titles[1]['id']}/edit")
+    assert edit.status_code == 200
+    assert 'value="event, result, message"' in edit.text
+
+    # 支持嵌套路径和 $ 前缀
+    resp = create_static_title(client, title="nested", display_fields="$.data.title, items.0.name")
+    assert resp.status_code == 303
+    assert store.titles[2]["display_fields"] == ["data.title", "items.0.name"]
+
+    # 非法字段名或数量超限被拒绝
+    bad = create_static_title(client, title="bad-field", display_fields="event, bad field/name")
+    assert bad.status_code == 400
+    assert "格式无效" in bad.text
+    too_many = create_static_title(client, title="too-many", display_fields=", ".join(f"f{i}" for i in range(13)))
+    assert too_many.status_code == 400
+    assert "最多填写 12 个" in too_many.text
+    assert len(store.titles) == 3

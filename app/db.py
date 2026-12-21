@@ -13,6 +13,7 @@ from dbutils.pooled_db import PooledDB
 from pymysql.cursors import DictCursor
 
 from .config import Settings
+from .message_view import clean_summary, format_field_value, split_display_fields
 from .timeutil import now_naive
 
 log = logging.getLogger("webhook_hub.db")
@@ -34,6 +35,7 @@ TITLE_FIELDS = (
     "read_token_mode",
     "read_token",
     "read_dynamic_rule",
+    "display_fields",
 )
 
 
@@ -86,6 +88,11 @@ def _normalize_title(row: dict[str, Any] | None) -> dict[str, Any] | None:
     item["dynamic_rule"] = _parse_json_field(rule) if rule is not None else None
     read_rule = item.get("read_dynamic_rule")
     item["read_dynamic_rule"] = _parse_json_field(read_rule) if read_rule is not None else None
+    display_fields = _parse_json_field(item.get("display_fields"))
+    if isinstance(display_fields, list):
+        item["display_fields"] = [str(x) for x in display_fields if str(x).strip()]
+    else:
+        item["display_fields"] = []
     item["read_token_mode"] = item.get("read_token_mode") or "global"
     item["read_token"] = item.get("read_token") or None
     retention = item.get("retention_days")
@@ -186,6 +193,14 @@ class Store:
                         "ADD COLUMN read_dynamic_rule JSON NULL COMMENT '动态查询 API Token 规则（结构同 dynamic_rule）' "
                         "AFTER read_token"
                     )
+                # 旧库升级：补消息关键字段展示配置列
+                cur.execute("SHOW COLUMNS FROM titles LIKE 'display_fields'")
+                if not cur.fetchone():
+                    cur.execute(
+                        "ALTER TABLE titles ADD COLUMN display_fields JSON NULL "
+                        "COMMENT '消息列表页突出展示的关键字段路径数组，如 [\"event\",\"result\"]' "
+                        "AFTER read_dynamic_rule"
+                    )
 
     # ---------- 标题（titles） ----------
     def list_titles(self) -> list[dict[str, Any]]:
@@ -212,6 +227,10 @@ class Store:
         rule_json = json.dumps(rule, ensure_ascii=False) if rule else None
         read_rule = data.get("read_dynamic_rule")
         read_rule_json = json.dumps(read_rule, ensure_ascii=False) if read_rule else None
+        fields = data.get("display_fields") or []
+        if isinstance(fields, str):
+            fields = _parse_json_field(fields) or []
+        fields_json = json.dumps(fields, ensure_ascii=False) if fields else None
         with self._conn() as conn:
             with conn.cursor() as cur:
                 cur.execute(
@@ -219,9 +238,9 @@ class Store:
                     INSERT INTO titles
                       (title, display_name, enabled, token_mode, token,
                        token_in_path, token_in_header, ip_policy, ip_list, dynamic_rule,
-                       retention_days, read_token_mode, read_token, read_dynamic_rule,
+                       retention_days, read_token_mode, read_token, read_dynamic_rule, display_fields,
                        created_at, updated_at)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     (
                         data["title"],
@@ -238,6 +257,7 @@ class Store:
                         data.get("read_token_mode") or "global",
                         data.get("read_token") or None,
                         read_rule_json,
+                        fields_json,
                         now,
                         now,
                     ),
@@ -250,6 +270,10 @@ class Store:
         rule_json = json.dumps(rule, ensure_ascii=False) if rule else None
         read_rule = data.get("read_dynamic_rule")
         read_rule_json = json.dumps(read_rule, ensure_ascii=False) if read_rule else None
+        fields = data.get("display_fields") or []
+        if isinstance(fields, str):
+            fields = _parse_json_field(fields) or []
+        fields_json = json.dumps(fields, ensure_ascii=False) if fields else None
         with self._conn() as conn:
             with conn.cursor() as cur:
                 cur.execute(
@@ -258,7 +282,8 @@ class Store:
                       title = %s, display_name = %s, enabled = %s, token_mode = %s, token = %s,
                       token_in_path = %s, token_in_header = %s, ip_policy = %s, ip_list = %s,
                       dynamic_rule = %s, retention_days = %s,
-                      read_token_mode = %s, read_token = %s, read_dynamic_rule = %s, updated_at = %s
+                      read_token_mode = %s, read_token = %s, read_dynamic_rule = %s,
+                      display_fields = %s, updated_at = %s
                     WHERE id = %s
                     """,
                     (
@@ -276,6 +301,7 @@ class Store:
                         data.get("read_token_mode") or "global",
                         data.get("read_token") or None,
                         read_rule_json,
+                        fields_json,
                         now,
                         title_id,
                     ),
@@ -319,6 +345,7 @@ class Store:
         keyword: str | None = None,
         page: int = 1,
         per_page: int = 20,
+        fields_by_source: dict[str, list[str]] | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         where: list[str] = []
         params: list[Any] = []
@@ -338,24 +365,65 @@ class Store:
         clause = ("WHERE " + " AND ".join(where)) if where else ""
         offset = max(page - 1, 0) * per_page
 
+        # 本页需要展示的关键字段：把各会话配置的字段路径合并去重，交给 MySQL JSON_EXTRACT 取值，
+        # 避免把整段 body（可能含大段图片 base64）拉回应用层。
+        field_paths: list[str] = []
+        fields_norm: dict[str, list[str]] = {}
+        for src, raw_fields in (fields_by_source or {}).items():
+            clean = split_display_fields(raw_fields)
+            if clean:
+                fields_norm[src] = clean
+                for path in clean:
+                    if path not in field_paths:
+                        field_paths.append(path)
+        field_paths = field_paths[:24]
+        field_index = {path: idx for idx, path in enumerate(field_paths)}
+
+        select_parts = [
+            "id, source, received_at, method, content_type, remote_ip",
+            "LEFT(COALESCE(text_content, body), 200) AS summary",
+            "(body LIKE '%/9j/%' OR body LIKE '%iVBORw0KGgo%' OR body LIKE '%R0lGOD%' "
+            "OR body LIKE '%UklGR%' OR body LIKE '%data:image/%') AS has_image",
+        ]
+        select_params: list[Any] = []
+        for idx, path in enumerate(field_paths):
+            json_path = "$." + ".".join('"' + seg.replace('"', '\\"') + '"' for seg in path.split("."))
+            select_parts.append(
+                "JSON_UNQUOTE(JSON_EXTRACT(CASE WHEN JSON_VALID(body) THEN body ELSE '{}' END, %s)) "
+                f"AS kf_{idx}"
+            )
+            select_params.append(json_path)
+
         with self._conn() as conn:
             with conn.cursor() as cur:
                 cur.execute(f"SELECT COUNT(*) AS c FROM messages {clause}", params)
                 total = int(cur.fetchone()["c"])
                 cur.execute(
                     f"""
-                    SELECT id, source, received_at, method, content_type, remote_ip,
-                           LEFT(COALESCE(text_content, body), 200) AS summary,
-                           (body LIKE '%/9j/%' OR body LIKE '%iVBORw0KGgo%'
-                            OR body LIKE '%R0lGOD%' OR body LIKE '%UklGR%'
-                            OR body LIKE '%data:image/%') AS has_image
+                    SELECT {", ".join(select_parts)}
                     FROM messages {clause}
                     ORDER BY received_at DESC, id DESC
                     LIMIT %s OFFSET %s
                     """,
-                    [*params, per_page, offset],
+                    [*select_params, *params, per_page, offset],
                 )
                 rows = list(cur.fetchall())
+
+        for row in rows:
+            row["has_image"] = bool(row.get("has_image"))
+            row["summary"] = clean_summary(row.get("summary"))
+            key_fields: list[dict] = []
+            for path in fields_norm.get(row.get("source") or "", []):
+                idx = field_index.get(path)
+                if idx is None:
+                    continue
+                raw_value = row.get(f"kf_{idx}")
+                if raw_value is None or raw_value == "null":
+                    continue
+                text = format_field_value(str(raw_value), max_len=160)
+                if text:
+                    key_fields.append({"path": path, "label": path, "value": text})
+            row["key_fields"] = key_fields
         return rows, total
 
     def list_messages_full(

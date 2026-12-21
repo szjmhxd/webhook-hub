@@ -188,6 +188,20 @@
     </div>
   </section>
 
+  <p class="list-section-header">消息展示</p>
+  <section class="card" id="display-section">
+    <div class="field-group">
+      <label class="field-label" for="f-display-fields">关键字段</label>
+      <input class="field field--mono" id="f-display-fields" name="display_fields" type="text"
+             value="{{ values.display_fields }}" placeholder="如：event, result, message" autocomplete="off" spellcheck="false">
+      <span class="field-hint">填写 JSON 字段名（用逗号分隔，最多 12 个），消息列表与详情页会突出展示这些字段的值；支持点路径如 data.title、items.0.name。留空时列表显示原始内容摘要（已自动省略长 base64）。</span>
+      {% if suggested_fields %}
+      <span class="field-hint">最近一条消息包含的字段：<span class="mono">{{ suggested_fields|join('、') }}</span></span>
+      {% endif %}
+      <span class="field-hint">消息里内嵌的图片（data URI 或裸 base64）会自动在列表显示缩略图、详情页显示原图，无需额外配置。</span>
+    </div>
+  </section>
+
   <p class="list-section-header">查询 API Token（GET /api/messages）</p>
   <section class="card">
     <div class="field-group">

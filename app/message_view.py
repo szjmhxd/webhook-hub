@@ -118,6 +118,116 @@ def pretty_json_redacted(text: str | None) -> str:
     return json.dumps(_redact_images_in_node(obj), ensure_ascii=False, indent=2)
 
 
+MAX_FIELDS = 12
+_FIELD_NAME_RE = re.compile(r"^[\w\-.]+$", re.UNICODE)
+
+
+def split_display_fields(raw: Any) -> list[str]:
+    """把逗号/换行分隔的字段配置解析成去重后的字段路径列表。"""
+    if raw is None:
+        return []
+    if isinstance(raw, (list, tuple)):
+        parts = [str(x) for x in raw]
+    else:
+        parts = re.split(r"[,，;；\n]+", str(raw))
+    fields: list[str] = []
+    for part in parts:
+        name = part.strip()
+        if name.startswith("$."):
+            name = name[2:]
+        if not name:
+            continue
+        if name not in fields:
+            fields.append(name)
+    return fields
+
+
+def validate_display_fields(raw: Any) -> tuple[list[str], str | None]:
+    """校验关键字段配置；返回 (字段列表, 错误文案)。"""
+    fields = split_display_fields(raw)
+    if len(fields) > MAX_FIELDS:
+        return fields, f"关键字段最多填写 {MAX_FIELDS} 个。"
+    for name in fields:
+        if len(name) > 64 or not _FIELD_NAME_RE.match(name):
+            return fields, f"关键字段「{name}」格式无效，只能使用字母、数字、下划线、短横线、点号和中文。"
+    return fields, None
+
+
+def format_display_fields(fields: Any) -> str:
+    return ", ".join(split_display_fields(fields))
+
+
+def get_json_path(obj: Any, path: str) -> tuple[bool, Any]:
+    """按点路径读取 JSON 字段，列表可用数字下标，如 data.items.0.title。"""
+    current = obj
+    for segment in path.split("."):
+        if isinstance(current, dict):
+            if segment not in current:
+                return False, None
+            current = current[segment]
+        elif isinstance(current, list):
+            try:
+                current = current[int(segment)]
+            except (ValueError, IndexError):
+                return False, None
+        else:
+            return False, None
+    return True, current
+
+
+def format_field_value(value: Any, max_len: int | None = 160) -> str:
+    if value is None:
+        text = ""
+    elif isinstance(value, bool):
+        text = "true" if value else "false"
+    elif isinstance(value, str):
+        text = value
+    elif isinstance(value, (int, float)):
+        text = str(value)
+    else:
+        try:
+            text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        except (TypeError, ValueError):
+            text = str(value)
+    text = re.sub(r"\s+", " ", text).strip()
+    if max_len and len(text) > max_len:
+        text = text[:max_len] + "…"
+    return text
+
+
+def extract_key_fields(body_text: str | None, fields: list[str], *, max_len: int | None = 160) -> list[dict]:
+    """按配置的字段路径提取关键字段值，缺失或空值跳过。"""
+    if not body_text or not fields:
+        return []
+    try:
+        obj = json.loads(body_text)
+    except (ValueError, TypeError):
+        return []
+    result: list[dict] = []
+    for path in fields:
+        found, value = get_json_path(obj, path)
+        if not found or value is None:
+            continue
+        text = format_field_value(value, max_len=max_len)
+        if not text:
+            continue
+        result.append({"path": path, "label": path, "value": text})
+    return result
+
+
+def top_level_json_keys(text: str | None) -> list[str]:
+    """返回 JSON 对象的一级字段名，用于编辑页给用户提示可填写的字段。"""
+    if not text:
+        return []
+    try:
+        obj = json.loads(text)
+    except (ValueError, TypeError):
+        return []
+    if not isinstance(obj, dict):
+        return []
+    return [str(key) for key in obj.keys()][:30]
+
+
 def clean_summary(text: str | None, limit: int = 200) -> str:
     """把摘要里很长的 base64 片段替换为占位文字，并限制长度。"""
     if not text:

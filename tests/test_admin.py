@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime, timedelta
 
@@ -8,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
-from app.message_view import body_has_image, clean_summary
+from app.message_view import body_has_image, clean_summary, extract_key_fields
 
 SECRET = "s" * 32
 PASSWORD = "admin-pass-123"
@@ -53,7 +54,8 @@ class FakeAdminStore:
             summary = (m.get("text_content") or m.get("body") or "")[:200]
             item["summary"] = clean_summary(summary)
             item["has_image"] = body_has_image(m.get("body") or "")
-            item["key_fields"] = []
+            fields = (fields_by_source or {}).get(m["source"]) or []
+            item["key_fields"] = extract_key_fields(m.get("body") or "", fields, max_len=160)
             page_rows.append(item)
         return page_rows, total
 
@@ -259,3 +261,48 @@ def test_message_detail_and_endpoint_show_embedded_image():
 
     assert client.get("/admin/messages/3/images/1").status_code == 404
     assert TestClient(client.app).get("/admin/messages/3/images/0").status_code == 401
+
+
+def test_message_list_and_detail_show_key_fields_per_session():
+    now = datetime.now()
+    messages = [
+        {
+            "id": 10,
+            "source": "bettergi",
+            "received_at": now,
+            "method": "POST",
+            "content_type": "application/json",
+            "remote_ip": "192.168.1.20",
+            "body": json.dumps({"event": "group.start", "result": 0, "message": "已配置"}, ensure_ascii=False),
+            "text_content": json.dumps({"event": "group.start", "result": 0, "message": "已配置"}, ensure_ascii=False),
+        }
+    ]
+    titles = [
+        {
+            "id": 1,
+            "title": "bettergi",
+            "display_name": "BetterGI",
+            "display_fields": ["event", "result", "message"],
+        }
+    ]
+    client, _ = make_client(titles=titles, messages=messages)
+    login(client)
+    page = client.get("/admin")
+    assert page.status_code == 200
+    assert "msg-fields" in page.text
+    assert "group.start" in page.text
+    assert "已配置" in page.text
+    detail = client.get("/admin/messages/10")
+    assert "关键字段" in detail.text
+    assert "group.start" in detail.text
+
+    # 未配置关键字段的会话仍显示清理后的摘要
+    titles[0]["display_fields"] = []
+    page2 = client.get("/admin")
+    assert "msg-fields" not in page2.text
+    assert "group.start" in page2.text
+
+    # 字段在消息中不存在时不会渲染关键字段行
+    titles[0]["display_fields"] = ["not_exists"]
+    page3 = client.get("/admin")
+    assert "msg-fields" not in page3.text

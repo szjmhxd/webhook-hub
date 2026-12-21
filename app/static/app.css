@@ -408,6 +408,27 @@ h1, h2, h3, p { margin: 0; }
   max-width: 100%;
 }
 .msg-meta { color: var(--label-2); font-size: var(--text-caption-1); }
+.msg-fields { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0; min-width: 0; }
+.msg-field {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--fill-2);
+  min-width: 0;
+}
+.msg-field-key { color: var(--label-2); font-size: var(--text-caption-1); white-space: nowrap; }
+.msg-field-value {
+  color: var(--label);
+  font-size: var(--text-subhead);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 260px;
+}
 .msg-thumb {
   width: 48px;
   height: 48px;
@@ -582,6 +603,23 @@ textarea.field { min-height: 112px; resize: vertical; font-family: var(--font-mo
   word-break: break-word;
   overflow-x: auto;
   max-height: 70vh;
+}
+
+/* ---------- 关键字段（详情页） ---------- */
+.kv-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--space-3) var(--space-5);
+  margin: 0;
+}
+.kv-item { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.kv-item dt { font-size: var(--text-caption-1); color: var(--label-2); }
+.kv-item dd {
+  margin: 0;
+  font-size: var(--text-headline);
+  font-weight: 600;
+  color: var(--label);
+  word-break: break-word;
 }
 
 /* ---------- 内嵌图片 ---------- */

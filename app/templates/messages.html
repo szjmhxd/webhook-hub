@@ -88,7 +88,15 @@
           <span class="msg-source">{{ m.source }}</span>
           <span class="msg-time">{{ m.received_at|fmt_dt }}</span>
         </span>
+        {% if m.key_fields %}
+        <span class="msg-fields">
+          {% for kf in m.key_fields %}
+          <span class="msg-field"><span class="msg-field-key">{{ kf.label }}</span><span class="msg-field-value">{{ kf.value }}</span></span>
+          {% endfor %}
+        </span>
+        {% else %}
         <span class="msg-summary">{{ m.summary if m.summary else '（空内容）' }}</span>
+        {% endif %}
         <span class="msg-meta">{{ m.method }} · {{ m.remote_ip or '未知 IP' }}</span>
       </span>
       {% if m.has_image %}

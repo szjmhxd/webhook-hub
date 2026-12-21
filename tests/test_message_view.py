@@ -8,7 +8,11 @@ from app.message_view import (
     clean_summary,
     decode_image_value,
     extract_images,
+    extract_key_fields,
     pretty_json_redacted,
+    split_display_fields,
+    top_level_json_keys,
+    validate_display_fields,
 )
 
 PNG_1X1 = base64.b64decode(
@@ -68,3 +72,37 @@ def test_clean_summary_collapses_long_base64():
     cleaned = clean_summary(text)
     assert "[图片/长数据]" in cleaned
     assert "A" * 110 not in cleaned
+
+
+def test_split_and_validate_display_fields():
+    assert split_display_fields("event, result，message; event") == ["event", "result", "message"]
+    assert split_display_fields("$.data.title") == ["data.title"]
+    assert split_display_fields(["a", "b", "a"]) == ["a", "b"]
+    fields, err = validate_display_fields("event, data.title, 名称")
+    assert err is None and fields == ["event", "data.title", "名称"]
+    _, err = validate_display_fields("bad field, ok")
+    assert err and "格式无效" in err
+    _, err = validate_display_fields(", ".join(f"f{i}" for i in range(13)))
+    assert err and "最多填写 12 个" in err
+
+
+def test_extract_key_fields_supports_nested_paths_and_truncation():
+    body = json.dumps(
+        {"event": "group.start", "result": 0, "message": "已领取", "data": {"title": "每日奖励"}, "items": [{"name": "a"}]},
+        ensure_ascii=False,
+    )
+    fields = ["event", "result", "message", "data.title", "items.0.name", "missing"]
+    out = extract_key_fields(body, fields, max_len=160)
+    assert [x["path"] for x in out] == ["event", "result", "message", "data.title", "items.0.name"]
+    assert [x["value"] for x in out] == ["group.start", "0", "已领取", "每日奖励", "a"]
+
+    long_body = json.dumps({"text": "x" * 300})
+    truncated = extract_key_fields(long_body, ["text"], max_len=20)
+    assert truncated[0]["value"].endswith("…")
+    assert len(truncated[0]["value"]) == 21
+
+
+def test_top_level_json_keys():
+    assert top_level_json_keys('{"a":1,"b":{"c":2}}') == ["a", "b"]
+    assert top_level_json_keys("[1,2]") == []
+    assert top_level_json_keys("not json") == []

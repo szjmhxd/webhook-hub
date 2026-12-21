@@ -30,6 +30,9 @@
       <span class="badge">{{ t.ip_policy_label }}</span>
       <span class="badge">{{ t.retention_label }}</span>
       <span class="badge">{{ t.read_token_mode_label }}</span>
+      {% if t.display_fields_text %}
+      <span class="badge badge--accent">关键字段：{{ t.display_fields_text }}</span>
+      {% endif %}
     </div>
   </div>
 
