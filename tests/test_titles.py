@@ -319,7 +319,7 @@ def test_title_read_token_modes():
     assert resp.status_code == 303
     assert store.titles[0]["read_token_mode"] == "global"
     assert store.titles[0]["read_token"] is None
-    assert "查询：全局 Token" in client.get("/admin/titles").text
+    assert "查询：仅全局 Token" in client.get("/admin/titles").text
 
     # 独立静态查询 Token：留空自动生成
     resp = create_static_title(client, title="read-static", read_token_mode="static", read_token="")

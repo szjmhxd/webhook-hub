@@ -4,7 +4,7 @@
 
 {% block toolbar_actions %}
   <form method="post" action="/admin/cleanup" class="inline-form"
-        data-confirm="将按各标题的保留规则清理过期消息（未单独设置的保留 {{ retention_days }} 天），删除后无法恢复。确定继续？">
+        data-confirm="将按各会话的保留规则清理过期消息（未单独设置的保留 {{ retention_days }} 天），删除后无法恢复。确定继续？">
     <input type="hidden" name="csrf_token" value="{{ session.csrf }}">
     <button class="btn btn--tinted btn--compact" type="submit">清理过期消息</button>
   </form>
@@ -14,9 +14,9 @@
 <form method="get" action="/admin" class="card" aria-label="筛选消息" data-filter-form>
   <div class="filter-grid">
     <div class="field-group">
-      <label class="field-label" for="f-source">来源</label>
+      <label class="field-label" for="f-source">会话</label>
       <select class="field" id="f-source" name="source">
-        <option value="">全部来源</option>
+        <option value="">全部会话</option>
         {% for t in titles %}
         <option value="{{ t.title }}" {% if filters.source == t.title %}selected{% endif %}>{{ t.display_name or t.title }}（{{ t.title }}）</option>
         {% endfor %}
@@ -110,13 +110,13 @@
       {% if filters.source or filters.keyword or filters.since or filters.until %}
         换个时间范围或关键字再试，或者清除筛选查看全部消息。
       {% else %}
-        在「标题管理」中创建一个标题，然后用它的接收 URL 发送一条测试通知。
+        在「会话管理」中创建一个会话，然后用它的接收 URL 发送一条测试通知。
       {% endif %}
     </p>
     {% if filters.source or filters.keyword or filters.since or filters.until %}
       <a class="btn btn--tinted" href="/admin">清除筛选</a>
     {% else %}
-      <a class="btn btn--prominent" href="/admin/titles/new">新建标题</a>
+      <a class="btn btn--prominent" href="/admin/titles/new">新建会话</a>
     {% endif %}
   </div>
 {% endif %}

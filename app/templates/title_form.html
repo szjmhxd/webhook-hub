@@ -1,9 +1,9 @@
 {% extends "admin_base.html" %}
-{% block title %}{{ '新增标题' if mode == 'new' else '编辑标题' }} · Webhook Hub{% endblock %}
-{% block page_title %}{{ '新增标题' if mode == 'new' else '编辑标题' }}{% endblock %}
+{% block title %}{{ '新增会话' if mode == 'new' else '编辑会话' }} · Webhook Hub{% endblock %}
+{% block page_title %}{{ '新增会话' if mode == 'new' else '编辑会话' }}{% endblock %}
 
 {% block toolbar_actions %}
-  <a class="btn btn--plain btn--compact" href="/admin/titles">‹ 返回标题列表</a>
+  <a class="btn btn--plain btn--compact" href="/admin/titles">‹ 返回会话列表</a>
 {% endblock %}
 
 {% block content %}
@@ -21,10 +21,10 @@
   <p class="list-section-header">基本信息</p>
   <section class="card">
     <div class="field-group">
-      <label class="field-label" for="f-title">标题标识</label>
+      <label class="field-label" for="f-title">会话标识</label>
       <input class="field field--mono" id="f-title" name="title" type="text" required
              value="{{ values.title }}" placeholder="bettergi" autocomplete="off" autocapitalize="off" spellcheck="false">
-      <span class="field-hint">出现在接收 URL 中（/hook/&lt;标题&gt;/…），仅字母、数字、-、_，最多 64 字符。</span>
+      <span class="field-hint">出现在接收 URL 中（/hook/&lt;会话标识&gt;/…），仅字母、数字、-、_，最多 64 字符。</span>
     </div>
     <div class="field-group">
       <label class="field-label" for="f-display-name">显示名 / 备注</label>
@@ -33,7 +33,7 @@
     </div>
     <div class="switch-row">
       <div>
-        <div class="field-label" id="lbl-enabled">启用该标题</div>
+        <div class="field-label" id="lbl-enabled">启用该会话</div>
         <div class="field-hint">停用后该 URL 的请求一律返回 404，不写入数据库。</div>
       </div>
       <input class="switch" type="checkbox" name="enabled" value="1" aria-labelledby="lbl-enabled" {% if values.enabled %}checked{% endif %}>
@@ -57,7 +57,7 @@
     <h2 class="t-headline mb-3">Token 传递方式</h2>
     <div class="check-row">
       <input type="checkbox" id="f-in-path" name="token_in_path" value="1" {% if values.token_in_path %}checked{% endif %}>
-      <label for="f-in-path">URL 路径：/hook/&lt;标题&gt;/&lt;token&gt;（适合只能填 URL 的发送端，如 BetterGI）</label>
+      <label for="f-in-path">URL 路径：/hook/&lt;会话标识&gt;/&lt;token&gt;（适合只能填 URL 的发送端，如 BetterGI）</label>
     </div>
     <div class="check-row">
       <input type="checkbox" id="f-in-header" name="token_in_header" value="1" {% if values.token_in_header %}checked{% endif %}>
@@ -89,7 +89,7 @@
   <section class="card" id="dynamic-section">
     <h2 class="t-headline mb-2">动态 Token 规则</h2>
     <p class="t-footnote t-secondary mb-3">
-      默认：明文为标题，密钥为 UTC+8（Asia/Shanghai）日期 YYYYMMDD，HMAC-SHA256 小写十六进制取前 32 位；每天 00:00 自动更换。
+      默认：明文为会话标识，密钥为 UTC+8（Asia/Shanghai）日期 YYYYMMDD，HMAC-SHA256 小写十六进制取前 32 位；每天 00:00 自动更换。
     </p>
     {% if dynamic_preview %}
     <div class="token-row">
@@ -101,9 +101,9 @@
     {% endif %}
     <div class="filter-grid">
       <div class="field-group">
-        <label class="field-label" for="f-clear-text">明文（留空 = 标题）</label>
+        <label class="field-label" for="f-clear-text">明文（留空 = 会话标识）</label>
         <input class="field field--mono" id="f-clear-text" name="clear_text" type="text" value="{{ values.clear_text }}"
-               placeholder="{{ values.title or '标题标识' }}" autocomplete="off">
+               placeholder="{{ values.title or '会话标识' }}" autocomplete="off">
       </div>
       <div class="field-group">
         <label class="field-label" for="f-date-tz">日期时区</label>
@@ -178,7 +178,7 @@
         <label><input type="radio" name="retention_mode" value="custom" {% if values.retention_mode == 'custom' %}checked{% endif %}><span>自定义天数</span></label>
         <label><input type="radio" name="retention_mode" value="forever" {% if values.retention_mode == 'forever' %}checked{% endif %}><span>永久保留</span></label>
       </div>
-      <span class="field-hint">只影响该标题收到的消息；定时清理每小时检查一次，也可在「消息」页手动触发。</span>
+      <span class="field-hint">只影响该会话收到的消息；定时清理每小时检查一次，也可在「消息」页手动触发。</span>
     </div>
     <div class="field-group" id="retention-days-section">
       <label class="field-label" for="f-retention-days">保留天数</label>
@@ -193,11 +193,11 @@
     <div class="field-group">
       <span class="field-label" id="lbl-read-token-mode">查询 Token 模式</span>
       <div class="segmented" role="radiogroup" aria-labelledby="lbl-read-token-mode">
-        <label><input type="radio" name="read_token_mode" value="global" {% if values.read_token_mode == 'global' %}checked{% endif %}><span>跟随全局</span></label>
-        <label><input type="radio" name="read_token_mode" value="static" {% if values.read_token_mode == 'static' %}checked{% endif %}><span>静态 Token</span></label>
-        <label><input type="radio" name="read_token_mode" value="dynamic" {% if values.read_token_mode == 'dynamic' %}checked{% endif %}><span>动态 Token</span></label>
+        <label><input type="radio" name="read_token_mode" value="global" {% if values.read_token_mode == 'global' %}checked{% endif %}><span>仅全局 Token</span></label>
+        <label><input type="radio" name="read_token_mode" value="static" {% if values.read_token_mode == 'static' %}checked{% endif %}><span>独立静态</span></label>
+        <label><input type="radio" name="read_token_mode" value="dynamic" {% if values.read_token_mode == 'dynamic' %}checked{% endif %}><span>独立动态</span></label>
       </div>
-      <span class="field-hint">查询本标题消息（?source=&lt;标题&gt;）时使用；全局 READ_API_TOKEN 始终可查所有来源。静态/动态查询 Token 也可放进 X-Read-Token 或 Authorization: Bearer 请求头。</span>
+      <span class="field-hint">查询本会话消息（?source=&lt;会话标识&gt;）时使用。<strong>「仅全局 Token」表示本会话不单独设置查询 Token，只有部署环境变量里的 READ_API_TOKEN 能查询，不会校验接收消息用的 Token</strong>；若全局 READ_API_TOKEN 未配置，则无法用查询 API。想用本会话自己的 Token 查询，请选「独立静态」或「独立动态」。全局 READ_API_TOKEN 始终可查所有会话。查询 Token 可放进 ?token=、X-Read-Token 或 Authorization: Bearer。</span>
     </div>
 
     <div id="read-static-section">
@@ -222,7 +222,7 @@
     <div id="read-dynamic-section">
       <h2 class="t-headline mb-2">动态查询 Token 规则</h2>
       <p class="t-footnote t-secondary mb-3">
-        默认：明文为标题，密钥为 UTC+8（Asia/Shanghai）日期 YYYYMMDD，HMAC-SHA256 小写十六进制取前 32 位；每天 00:00 自动更换。
+        默认：明文为会话标识，密钥为 UTC+8（Asia/Shanghai）日期 YYYYMMDD，HMAC-SHA256 小写十六进制取前 32 位；每天 00:00 自动更换。
       </p>
       {% if read_dynamic_preview %}
       <div class="token-row">
@@ -234,9 +234,9 @@
       {% endif %}
       <div class="filter-grid">
         <div class="field-group">
-          <label class="field-label" for="f-read-clear-text">明文（留空 = 标题）</label>
+          <label class="field-label" for="f-read-clear-text">明文（留空 = 会话标识）</label>
           <input class="field field--mono" id="f-read-clear-text" name="read_clear_text" type="text" value="{{ values.read_clear_text }}"
-                 placeholder="{{ values.title or '标题标识' }}" autocomplete="off">
+                 placeholder="{{ values.title or '会话标识' }}" autocomplete="off">
         </div>
         <div class="field-group">
           <label class="field-label" for="f-read-date-tz">日期时区</label>
@@ -286,7 +286,7 @@
   </section>
 
   <div class="card-actions">
-    <button class="btn btn--prominent" type="submit">保存标题</button>
+    <button class="btn btn--prominent" type="submit">保存会话</button>
     <a class="btn btn--plain" href="/admin/titles">取消</a>
   </div>
 </form>

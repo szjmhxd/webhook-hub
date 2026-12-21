@@ -36,9 +36,9 @@ PER_PAGE = 20
 
 NOTICES = {
     "saved": "更改已保存。",
-    "created": "标题已创建。",
+    "created": "会话已创建。",
     "deleted": "消息已删除。",
-    "title_deleted": "标题已删除。",
+    "title_deleted": "会话已删除。",
 }
 
 
@@ -348,7 +348,7 @@ def _enrich_title(row: dict, base_url: str, now: datetime, global_retention_days
     item["deadline"] = deadline
     read_mode = row.get("read_token_mode") or "global"
     item["read_token_mode_label"] = "查询：" + {
-        "global": "全局 Token",
+        "global": "仅全局 Token",
         "static": "独立静态",
         "dynamic": "独立动态",
     }.get(read_mode, read_mode)
@@ -490,9 +490,9 @@ def _parse_and_validate_title(
     read_token_input = str(form.get("read_token") or "").strip()
 
     if not TITLE_RE.match(title):
-        errors.append("标题标识只能包含字母、数字、- 和 _，长度 1~64。")
+        errors.append("会话标识只能包含字母、数字、- 和 _，长度 1~64。")
     elif any(t["title"] == title and (not existing or t["id"] != existing["id"]) for t in all_titles):
-        errors.append(f"标题「{title}」已存在，请换一个标识。")
+        errors.append(f"会话「{title}」已存在，请换一个标识。")
 
     if token_mode not in TOKEN_MODES:
         errors.append("Token 校验模式无效。")

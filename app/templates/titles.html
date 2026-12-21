@@ -1,22 +1,22 @@
 {% extends "admin_base.html" %}
-{% block title %}标题管理 · Webhook Hub{% endblock %}
-{% block page_title %}标题管理{% endblock %}
+{% block title %}会话管理 · Webhook Hub{% endblock %}
+{% block page_title %}会话管理{% endblock %}
 
 {% block toolbar_actions %}
-  <a class="btn btn--prominent btn--compact" href="/admin/titles/new">新增标题</a>
+  <a class="btn btn--prominent btn--compact" href="/admin/titles/new">新增会话</a>
 {% endblock %}
 
 {% block content %}
 {% if not titles and not error %}
   <div class="card empty-state">
-    <h2 class="t-title-3">还没有任何标题</h2>
-    <p class="t-subhead t-secondary">每个标题对应一个接收入口：独立配置 Token、动态规则与 IP 黑白名单。</p>
-    <a class="btn btn--prominent" href="/admin/titles/new">新建第一个标题</a>
+    <h2 class="t-title-3">还没有任何会话</h2>
+    <p class="t-subhead t-secondary">每个会话对应一个接收入口：独立配置 Token、动态规则与 IP 黑白名单。</p>
+    <a class="btn btn--prominent" href="/admin/titles/new">新建第一个会话</a>
   </div>
 {% endif %}
 
 {% for t in titles %}
-<section class="card" aria-label="标题 {{ t.title }}">
+<section class="card" aria-label="会话 {{ t.title }}">
   <div class="title-card-head">
     <div class="title-card-name">
       <h2 class="t-headline">{{ t.display_name or t.title }}</h2>
@@ -70,7 +70,7 @@
     <span class="t-footnote t-secondary">进入编辑页可显示完整值或轮换</span>
   </div>
   {% else %}
-  <p class="t-footnote t-secondary mb-3">校验已关闭：请求只按 URL 中的标题与 IP 策略放行，无需携带 Token。</p>
+  <p class="t-footnote t-secondary mb-3">校验已关闭：请求只按 URL 中的会话标识与 IP 策略放行，无需携带 Token。</p>
   {% endif %}
 
   {% if t.read_token_mode == 'dynamic' %}
@@ -83,7 +83,7 @@
   {% elif t.read_token_mode == 'static' %}
   <p class="t-footnote t-secondary mb-3">独立静态查询 Token：<span class="mono">{{ t.read_masked_token }}</span>（进入编辑页可显示或轮换）</p>
   {% else %}
-  <p class="t-footnote t-secondary mb-3">查询 API（?source={{ t.title }}）使用全局 <span class="mono">READ_API_TOKEN</span>。</p>
+  <p class="t-footnote t-secondary mb-3">查询 API（?source={{ t.title }}）使用全局 <span class="mono">READ_API_TOKEN</span>（不使用接收消息的 Token）。</p>
   {% endif %}
 
   <div class="card-actions">
@@ -93,7 +93,7 @@
       <button class="btn btn--plain btn--compact" type="submit">{{ '停用' if t.enabled else '启用' }}</button>
     </form>
     <form method="post" action="/admin/titles/{{ t.id }}/delete" class="inline-form"
-          data-confirm="删除标题「{{ t.title }}」后，该 URL 将立即失效（已收到的消息保留）。确定删除？">
+          data-confirm="删除会话「{{ t.title }}」后，该 URL 将立即失效（已收到的消息保留）。确定删除？">
       <input type="hidden" name="csrf_token" value="{{ session.csrf }}">
       <button class="btn btn--destructive btn--compact" type="submit">删除</button>
     </form>
