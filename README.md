@@ -223,6 +223,14 @@ curl -H "X-Read-Token: <该会话的查询Token>" \
 青龙容器里先安装依赖：`pip3 install requests`（api 模式）；mysql 模式另加 `pip3 install pymysql`。  
 自测邮件：`python3 check_daily_reward.py --test-email`。
 
+一键配置环境变量和定时任务（本地 Python 直接运行，只依赖标准库）：
+
+```bash
+python qinglong/setup_qinglong_daily_reward.py --base-url http://192.168.10.77:5700 --username szjmhxd
+```
+
+运行后交互输入青龙密码、bettergi 查询 Token、163 邮箱授权码；脚本会创建/更新全部环境变量，并按 `my/check_daily_reward.py` 创建或更新每天 21:00 的定时任务「每日委托奖励检查」。
+
 ## 本地开发与测试
 
 ```bash
