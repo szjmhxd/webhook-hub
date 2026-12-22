@@ -221,7 +221,7 @@ CREATE TABLE titles (
 | `E:\learn\青龙\check_daily_reward_ql.py` | 青龙版（含 Cookie 方案） | 改造为查新数据源，去掉 xxtui/SQLite |
 | `E:\learn\青龙\genshin_bettergi_xxtui.db` | SQLite（无数据） | 废弃可删 |
 | BetterGI 全局通知设置 | 当前指向 xxtui（或旧 webhook 地址） | 改填新服务 URL：`http://<NAS内网IP>:<端口>/hook/<token>` |
-| 163 SMTP 邮箱配置 | 发件 `zlzzz122@163.com` → `1554764876@qq.com` | 保留，环境变量可覆盖 |
+| 163 SMTP 邮箱配置 | 发件 `***@163.com` → `***@qq.com` | 保留，环境变量可覆盖 |
 
 ---
 
@@ -280,7 +280,7 @@ CREATE TABLE titles (
 - 待 NAS 部署后确认：反向代理/HTTPS、MySQL 实际连接信息、BetterGI 真实推送样本关键字校准、NAS 上 watchtower 自动拉取重启实测。
 - 内置会话定时任务与任务独立通知（v1.8）：
   - `session_tasks` 表保存所属会话 title、名称、启用、cron_expr 多行、查询范围 today/recent/all、业务日起点小时、回溯小时数、条件逻辑 all/any、conditions JSON、notify_when matched/unmatched、notifiers JSON（每任务独立保存通知渠道 `[{type, config}]`，同一任务每种类型最多一条）以及最近运行状态。不设全局共享通知渠道表。
-  - 新增 `app/task_engine.py`：后台调度循环（`TASK_POLL_INTERVAL_SECONDS` 默认 15 秒）按 Asia/Shanghai 的 croniter 匹配，同一任务同一分钟不重复触发；查询消息后本地判断关键字（兼容 `\uXXXX` 转义）与 JSON 字段条件；逐个发送该任务自身配置的渠道，支持部分失败记录；Webhook 支持 POST JSON/自定义模板/GET，WebSocket 发送 JSON，邮箱在任务内独立配置 SMTP 服务器/端口/账号/授权码/发件人显示名（不依赖容器环境变量），PushPlus 调 `/send`，XXTUI 调 `{api_base}/{token}.send`。
-  - 新增 `/admin/tasks`（列表/新建/编辑/启停/删除/立即运行/测试通知，按会话筛选），通知渠道在任务表单内联勾选并填写该任务专属参数（Webhook / WebSocket / 邮箱 / PushPlus / XXTUI），仅展示已勾选渠道的配置区（服务端渲染初始隐藏 + 前端切换）；Token/授权码脱敏显示、编辑留空保留原值；静态资源 URL 附带版本参数避免旧缓存；侧边栏与底部标签栏新增「定时任务」；会话列表增加该会话的任务数量入口；会话删除时关联任务一并删除。旧 `/admin/channels` 地址重定向到任务列表。
+  - 新增 `app/task_engine.py`：后台调度循环（`TASK_POLL_INTERVAL_SECONDS` 默认 15 秒）按 Asia/Shanghai 的 croniter 匹配，同一任务同一分钟不重复触发；查询消息后本地判断关键字（兼容 `\uXXXX` 转义）与 JSON 字段条件；逐个发送该任务自身配置的渠道，支持部分失败记录；Webhook 支持 POST JSON/自定义模板/GET，WebSocket 发送 JSON，邮箱在任务内独立配置 SMTP 服务器/端口/账号/授权码/发件人显示名（不依赖容器环境变量），PushPlus 调 `/send`，XXTUI 调 xxtui.com 的 POST `{api_base}/xxtui/{API_KEY}`（默认 `https://www.xxtui.com`，表单参数 `title`/`content`/`from`/`channel`，支持 `WX_MP`、`WX_QY_ROBOT`、`DING_ROBOT`、`FEI_SHU_ROBOT`、`BARK`、`EMAIL`、`SMS_VOICE`、`CMCC_NEWMSG`、`CUSTOM_HTTP`）。
+  - 新增 `/admin/tasks`（列表/新建/编辑/启停/删除/立即运行/测试通知，按会话筛选），通知渠道在任务表单内联勾选并填写该任务专属参数（Webhook / WebSocket / 邮箱 / PushPlus / XXTUI），仅展示已勾选渠道的配置区（服务端渲染初始隐藏 + 前端切换）；Token/授权码脱敏显示、编辑留空保留原值；静态资源 URL 附带版本参数避免旧缓存；表单提示与文档不再展示个人邮箱默认值；侧边栏与底部标签栏新增「定时任务」；会话列表增加该会话的任务数量入口；会话删除时关联任务一并删除。旧 `/admin/channels` 地址重定向到任务列表。
   - 兼容旧版全局渠道数据：启动时若存在旧 `notify_channels` 表，会把旧任务 `channel_ids` 引用的渠道配置迁移到 `session_tasks.notifiers`（已有 notifiers 的任务跳过）；旧表与旧列暂不删除、不再读取。
   - 依赖新增 `croniter==6.0.0`、`websockets==13.1`；测试增至 82 项；页面复用既有 Apple 风格 tokens 并已通过 `scripts/contrast.mjs` 校验。

@@ -4,6 +4,7 @@ import json
 import re
 import smtplib
 import threading
+import urllib.parse
 from datetime import datetime, timedelta
 from email import message_from_string
 from email.header import decode_header
@@ -254,7 +255,7 @@ def test_describe_notifiers_masks_tokens():
     ])
     assert "邮箱（a@b.com）" in text
     assert "PushPlus" in text and "ptoken-123456" not in text
-    assert "XXTUI" in text and "xtoken-123456" not in text
+    assert "XXTUI" in text and "xtoken-123456" not in text and "Key" in text
     assert "Webhook（http://x）" in text
 
 
@@ -429,9 +430,12 @@ def test_webhook_pushplus_xxtui_senders():
         assert method == "POST" and path == "/pushplus"
         assert json.loads(body.decode()) == {"token": "tok", "title": "标题", "content": "正文", "template": "txt", "topic": "g1"}
 
-        send_xxtui({"token": "xt1", "api_base": srv.base, "channel": "wx"}, "标题", "正文")
-        method, path, _headers, _body = srv.requests[-1]
-        assert method == "GET" and path.startswith("/xt1.send?") and "channel=wx" in path
+        send_xxtui({"token": "xt1", "api_base": srv.base, "channel": "WX_MP"}, "标题", "正文")
+        method, path, headers, body = srv.requests[-1]
+        assert method == "POST" and path == "/xxtui/xt1"
+        assert "application/x-www-form-urlencoded" in headers.get("Content-Type", "")
+        form = dict(urllib.parse.parse_qsl(body.decode()))
+        assert form == {"title": "标题", "content": "正文", "from": "Webhook Hub", "channel": "WX_MP"}
     finally:
         srv.close()
 
@@ -579,6 +583,12 @@ def test_task_crud_inline_notifiers_and_run_test(monkeypatch):
     assert "通知渠道（仅当前任务生效）" in page.text
     assert "/admin/channels/new" not in page.text
     assert "/static/app.js?v=" in page.text
+    # 表单提示里不再出现个人邮箱，XXTUI 指向 xxtui.com 且不叫“虾推啥”
+    assert "zlzzz122@163.com" not in page.text
+    assert "1554764876@qq.com" not in page.text
+    assert "虾推啥" not in page.text and "xtuis.cn" not in page.text
+    assert "xxtui.com" in page.text and "https://www.xxtui.com" in page.text
+    assert "WX_MP" in page.text and "DING_ROBOT" in page.text
     # 默认未勾选任何渠道，各渠道配置区都不展示
     classes = _section_classes(page.text)
     assert set(classes) == {"webhook", "websocket", "email", "pushplus", "xxtui"}
@@ -761,8 +771,25 @@ def test_task_validation_cron_and_notifier_fields():
         notify_ws_url="ws://x/ws",
         notify_pp_token="pt",
         notify_xt_token="xt",
-        notify_xt_api_base="https://wx.xtuis.cn",
+        notify_xt_api_base="https://www.xxtui.com",
+        notify_xt_channel="WX_QY_ROBOT",
         **_email_fields(),
     ), follow_redirects=False)
     assert ok.status_code == 303
     assert len(store.tasks[0]["notifiers"]) == 5
+    xxtui_cfg = {n["type"]: n["config"] for n in store.tasks[0]["notifiers"]}["xxtui"]
+    assert xxtui_cfg == {"token": "xt", "api_base": "https://www.xxtui.com", "channel": "WX_QY_ROBOT"}
+
+    # XXTUI 推送通道不合法
+    bad = client.post("/admin/tasks/new", data=_base_task_data(
+        token, notify_types=["xxtui"], notify_xt_token="xt", notify_xt_channel="wx",
+    ), follow_redirects=False)
+    assert bad.status_code == 400 and "推送通道无效" in bad.text
+
+    # XXTUI 不填服务地址时默认使用 xxtui.com，通道留空
+    default_ok = client.post("/admin/tasks/new", data=_base_task_data(
+        token, notify_types=["xxtui"], notify_xt_token="xt-default",
+    ), follow_redirects=False)
+    assert default_ok.status_code == 303
+    default_cfg = store.tasks[-1]["notifiers"][0]["config"]
+    assert default_cfg == {"token": "xt-default", "api_base": "https://www.xxtui.com", "channel": ""}

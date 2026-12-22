@@ -230,7 +230,7 @@
         <div class="field-group">
           <label class="field-label" for="f-nt-email-user">SMTP 账号</label>
           <input class="field" id="f-nt-email-user" name="notify_email_smtp_user" type="text"
-                 value="{{ values.notify_email_smtp_user }}" placeholder="zlzzz122@163.com" autocomplete="off" spellcheck="false">
+                 value="{{ values.notify_email_smtp_user }}" placeholder="yourname@example.com" autocomplete="off" spellcheck="false">
         </div>
         <div class="field-group">
           <label class="field-label" for="f-nt-email-pass">SMTP 授权码 / 密码</label>
@@ -242,7 +242,7 @@
       <div class="field-group">
         <label class="field-label" for="f-nt-email-to">收件人</label>
         <input class="field" id="f-nt-email-to" name="notify_email_to" type="text" value="{{ values.notify_email_to }}"
-               placeholder="1554764876@qq.com，多个用英文逗号分隔" autocomplete="off">
+               placeholder="收件邮箱，如 name@example.com，多个用英文逗号分隔" autocomplete="off">
       </div>
       <div class="filter-grid">
         <div class="field-group">
@@ -288,26 +288,34 @@
 
     <div class="check-row">
       <input type="checkbox" id="nt-xxtui" name="notify_types" value="xxtui" {% if 'xxtui' in values.notify_types %}checked{% endif %}>
-      <label for="nt-xxtui"><strong>XXTUI（虾推啥）</strong> <span class="t-footnote t-secondary"> · GET {api_base}/{token}.send</span></label>
+      <label for="nt-xxtui"><strong>XXTUI</strong> <span class="t-footnote t-secondary"> · xxtui.com 消息推送，POST {api_base}/xxtui/{API_KEY}</span></label>
     </div>
     <div class="notifier-block{% if 'xxtui' not in values.notify_types %} hidden{% endif %}" data-notifier-section="xxtui">
       <div class="field-group">
-        <label class="field-label" for="f-nt-xt-token">Token</label>
+        <label class="field-label" for="f-nt-xt-token">API Key</label>
         <input class="field field--mono" id="f-nt-xt-token" name="notify_xt_token" type="password" value="{{ values.notify_xt_token }}"
-               placeholder="{% if existing_tokens.xxtui %}当前：{{ existing_tokens.xxtui }}（留空不修改）{% else %}虾推啥 token{% endif %}"
+               placeholder="{% if existing_tokens.xxtui %}当前：{{ existing_tokens.xxtui }}（留空不修改）{% else %}专属 URL 中 xxtui/ 后面的 Key{% endif %}"
                autocomplete="new-password" spellcheck="false">
       </div>
       <div class="filter-grid">
         <div class="field-group">
-          <label class="field-label" for="f-nt-xt-api-base">API 地址</label>
+          <label class="field-label" for="f-nt-xt-api-base">服务地址</label>
           <input class="field field--mono" id="f-nt-xt-api-base" name="notify_xt_api_base" type="text"
-                 value="{{ values.notify_xt_api_base or 'https://wx.xtuis.cn' }}" placeholder="https://wx.xtuis.cn">
+                 value="{{ values.notify_xt_api_base or 'https://www.xxtui.com' }}" placeholder="https://www.xxtui.com">
         </div>
         <div class="field-group">
           <label class="field-label" for="f-nt-xt-channel">推送通道（可选）</label>
-          <input class="field" id="f-nt-xt-channel" name="notify_xt_channel" type="text" value="{{ values.notify_xt_channel }}" placeholder="如 wx / qq">
+          <select class="field" id="f-nt-xt-channel" name="notify_xt_channel">
+            {% if values.notify_xt_channel and values.notify_xt_channel not in xxtui_channels %}
+            <option value="{{ values.notify_xt_channel }}" selected>{{ values.notify_xt_channel }}（自定义）</option>
+            {% endif %}
+            {% for key, label in xxtui_channels.items() %}
+            <option value="{{ key }}" {% if values.notify_xt_channel == key %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
         </div>
       </div>
+      <span class="field-hint">在 xxtui.com 登录后复制专属 URL，把 <span class="mono">xxtui/</span> 后面的 API Key 填到上面；推送通道留默认则发到微信公众号，也可在 xxtui 后台配置渠道聚合后不选通道。</span>
     </div>
   </section>
 

@@ -27,8 +27,21 @@ CHANNEL_TYPES = {
     "websocket": "WebSocket",
     "email": "邮箱",
     "pushplus": "PushPlus",
-    "xxtui": "XXTUI（虾推啥）",
+    "xxtui": "XXTUI",
 }
+XXTUI_CHANNELS = {
+    "": "默认（WX_MP 微信公众号）",
+    "WX_MP": "WX_MP · 微信公众号",
+    "WX_QY_ROBOT": "WX_QY_ROBOT · 企业微信消息推送",
+    "DING_ROBOT": "DING_ROBOT · 钉钉群机器人",
+    "FEI_SHU_ROBOT": "FEI_SHU_ROBOT · 飞书群机器人",
+    "BARK": "BARK · Bark",
+    "EMAIL": "EMAIL · 电子邮箱",
+    "SMS_VOICE": "SMS_VOICE · 短信/语音电话",
+    "CMCC_NEWMSG": "CMCC_NEWMSG · 中国移动新消息",
+    "CUSTOM_HTTP": "CUSTOM_HTTP · 自定义接口",
+}
+XXTUI_DEFAULT_BASE = "https://www.xxtui.com"
 CONDITION_TYPES = {
     "keyword": "内容包含",
     "field_equals": "JSON 字段等于",
@@ -127,7 +140,7 @@ def describe_notifiers(notifiers: list[dict[str, Any]] | None) -> str:
         elif ctype == "pushplus":
             detail = f"群组 {cfg.get('topic') or '无'} · Token {_mask(cfg.get('token'))}"
         elif ctype == "xxtui":
-            detail = f"通道 {cfg.get('channel') or '默认'} · Token {_mask(cfg.get('token'))}"
+            detail = f"通道 {cfg.get('channel') or '默认'} · Key {_mask(cfg.get('token'))}"
         else:
             detail = ""
         parts.append(f"{label}（{detail}）" if detail else label)
@@ -469,17 +482,36 @@ def send_pushplus(config: dict[str, Any], subject: str, body: str) -> str:
 def send_xxtui(config: dict[str, Any], subject: str, body: str) -> str:
     token = str(config.get("token") or "").strip()
     if not token:
-        raise RuntimeError("XXTUI token 未配置")
-    base = str(config.get("api_base") or "https://wx.xtuis.cn").strip().rstrip("/")
-    url = f"{base}/{urllib.parse.quote(token, safe='')}.send"
-    params = {"text": subject, "desp": body}
+        raise RuntimeError("XXTUI API Key 未配置")
+    base = str(config.get("api_base") or XXTUI_DEFAULT_BASE).strip().rstrip("/")
+    if base in ("https://wx.xtuis.cn", "http://wx.xtuis.cn"):
+        base = XXTUI_DEFAULT_BASE
+    url = f"{base}/xxtui/{urllib.parse.quote(token, safe='')}"
+    form: dict[str, str] = {
+        "title": subject[:20],
+        "content": body[:4000],
+        "from": "Webhook Hub",
+    }
     channel = str(config.get("channel") or "").strip()
     if channel:
-        params["channel"] = channel
-    req = urllib.request.Request(url + "?" + urllib.parse.urlencode(params), method="GET")
+        form["channel"] = channel
+    req = urllib.request.Request(
+        url,
+        data=urllib.parse.urlencode(form).encode("utf-8"),
+        headers={"Content-Type": "application/x-www-form-urlencoded; charset=utf-8", "Accept": "application/json"},
+        method="POST",
+    )
     status, text = _http_read(req)
     if status >= 400:
         raise RuntimeError(f"HTTP {status}: {text[:200]}")
+    try:
+        result = json.loads(text) if text.strip() else {}
+    except json.JSONDecodeError:
+        result = {}
+    if isinstance(result, dict):
+        code = result.get("code")
+        if (code is not None and str(code) not in ("200", "0", "true")) or result.get("success") is False:
+            raise RuntimeError(f"XXTUI 返回失败：{result.get('msg') or result.get('message') or result}")
     return "ok"
 
 

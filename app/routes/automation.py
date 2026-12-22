@@ -15,6 +15,8 @@ from ..task_engine import (
     NOTIFY_WHEN,
     SCOPE_TYPES,
     TASK_STATUS_LABELS,
+    XXTUI_CHANNELS,
+    XXTUI_DEFAULT_BASE,
     describe_conditions,
     describe_notifiers,
     describe_scope,
@@ -130,7 +132,11 @@ def _task_values(task: dict | None = None, submitted: dict | None = None) -> dic
         "notify_pp_topic": pp.get("topic") or "",
         "notify_pp_template": pp.get("template") or "txt",
         "notify_xt_token": "",
-        "notify_xt_api_base": xt.get("api_base") or "https://wx.xtuis.cn",
+        "notify_xt_api_base": (
+            xt.get("api_base")
+            if xt.get("api_base") and str(xt.get("api_base")).rstrip("/") not in ("https://wx.xtuis.cn", "http://wx.xtuis.cn")
+            else XXTUI_DEFAULT_BASE
+        ),
         "notify_xt_channel": xt.get("channel") or "",
     }
 
@@ -174,7 +180,7 @@ def _submitted_task_values(form) -> dict:
     result["notify_email_smtp_port"] = result["notify_email_smtp_port"] or "465"
     result["notify_email_smtp_from_name"] = result["notify_email_smtp_from_name"] or "Webhook Hub"
     result["notify_pp_template"] = result["notify_pp_template"] or "txt"
-    result["notify_xt_api_base"] = result["notify_xt_api_base"] or "https://wx.xtuis.cn"
+    result["notify_xt_api_base"] = result["notify_xt_api_base"] or XXTUI_DEFAULT_BASE
     return result
 
 
@@ -269,16 +275,19 @@ def _parse_and_validate_notifiers(values: dict, existing: dict | None, errors: l
         elif ctype == "xxtui":
             token = values.get("notify_xt_token") or str(old.get("token") or "")
             if not token:
-                errors.append("XXTUI 通知需要填写 token（虾推啥 token）。")
-            api_base = values.get("notify_xt_api_base") or "https://wx.xtuis.cn"
+                errors.append("XXTUI 通知需要填写 API Key（专属 URL 中 xxtui/ 后面的部分）。")
+            api_base = values.get("notify_xt_api_base") or XXTUI_DEFAULT_BASE
             if not (api_base.startswith("http://") or api_base.startswith("https://")):
-                errors.append("XXTUI API 地址需以 http:// 或 https:// 开头。")
+                errors.append("XXTUI 服务地址需以 http:// 或 https:// 开头。")
+            channel = values.get("notify_xt_channel") or ""
+            if channel and channel not in XXTUI_CHANNELS:
+                errors.append("XXTUI 推送通道无效。")
             notifiers.append({
                 "type": "xxtui",
                 "config": {
                     "token": token,
                     "api_base": api_base,
-                    "channel": values.get("notify_xt_channel") or "",
+                    "channel": channel,
                 },
             })
     if not selected:
@@ -403,6 +412,7 @@ def _render_task_form(
         "values": values,
         "titles": titles,
         "channel_types": CHANNEL_TYPES,
+        "xxtui_channels": XXTUI_CHANNELS,
         "condition_types": CONDITION_TYPES,
         "scope_types": SCOPE_TYPES,
         "notify_when_options": NOTIFY_WHEN,

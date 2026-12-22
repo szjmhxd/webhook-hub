@@ -16,7 +16,7 @@
 - **消息展示**：JSON 消息里内嵌的图片（`data:image/...;base64` 或裸 base64 的 JPEG/PNG/GIF/WEBP，如 BetterGI 的 `screenshot` 字段）会自动在列表显示缩略图、详情页显示原图，原始内容中省略 base64；每个会话可配置「关键字段」（逗号分隔，支持 `data.title` 这类点路径），消息列表与详情页突出展示这些字段的值。
 - **只读查询 API**：`GET /api/messages`（供青龙定时脚本使用，也可用只读 MySQL 账号直连）。鉴权支持全局 `READ_API_TOKEN`（可查所有会话），也支持每个会话在编辑页单独设置「查询 API Token」：仅全局 Token / 独立静态 / 独立动态（默认规则同动态接收 Token：明文=会话标识，密钥=UTC+8 日期 YYYYMMDD，HMAC-SHA256 前 32 位，规则可调）；会话独立 Token 只能查询带 `source=<该会话标识>` 的请求。「仅全局 Token」不会使用接收消息的 Token，全局 `READ_API_TOKEN` 未配置时无法查询。
 - **会话定时任务**：每个会话可创建多条定时任务，每条可写多行 5 段 cron（按 Asia/Shanghai 解释，同一分钟只触发一次）；可配置查询范围（今日业务日界起 / 最近 N 小时 / 全部历史）、判断条件（内容包含、JSON 字段等于/包含，条件全部/任一满足，且兼容 `\uXXXX` 转义中文）、通知时机（符合条件时通知 / 不符合条件时通知）。任务列表支持立即运行、启停、编辑、删除，并记录最近运行状态与说明。
-- **任务独立通知渠道**：每个会话的每条定时任务单独配置通知渠道，可多选：Webhook（POST JSON 或 GET，支持自定义请求头与请求体模板）、WebSocket（向目标 WS 地址发送 JSON）、邮箱（任务内独立填写 SMTP 服务器、端口、账号、授权码与发件人显示名）、PushPlus、XXTUI（虾推啥）。每个任务可点「测试通知」验证；Token/授权码在列表中脱敏，编辑时留空不修改。
+- **任务独立通知渠道**：每个会话的每条定时任务单独配置通知渠道，可多选：Webhook（POST JSON 或 GET，支持自定义请求头与请求体模板）、WebSocket（向目标 WS 地址发送 JSON）、邮箱（任务内独立填写 SMTP 服务器、端口、账号、授权码与发件人显示名）、PushPlus、XXTUI（xxtui.com）。每个任务可点「测试通知」验证；Token/授权码在列表中脱敏，编辑时留空不修改。
 - **自动清理**：每个会话可单独设置消息保留天数（跟随全局默认 30 天 / 自定义 1~3650 天 / 永久保留）；后台每小时检查一次，也可在「消息」页手动触发；会话删除后的残留消息按全局天数清理。
 - **日志脱敏**：访问日志中 `/hook/<会话>/<token>` 的 token 显示为 `***`；静态 Token 不在页面与日志中明文回显。
 
@@ -209,7 +209,7 @@ curl -H "X-Read-Token: <该会话的查询Token>" \
 | WebSocket | ws:// 或 wss:// 地址、请求头（可选） | 触发时连接并发送一条 JSON 后断开 |
 | 邮箱 | 收件人、SMTP 服务器、SMTP 端口、SMTP 账号、SMTP 授权码/密码、发件人显示名（可选）、主题前缀（可选） | SMTP 配置只保存在当前任务内；465 端口用 SSL，其他端口用 STARTTLS，发件地址使用 SMTP 账号 |
 | PushPlus | Token、群组编码（可选）、模板 | 调用 `https://www.pushplus.plus/send` |
-| XXTUI（虾推啥） | Token、API 地址、推送通道（可选） | GET `{api_base}/{token}.send?text=&desp=` |
+| XXTUI（xxtui.com） | API Key、服务地址（默认 `https://www.xxtui.com`）、推送通道（可选） | POST `{api_base}/xxtui/{API_KEY}`，表单参数 `title` / `content` / `from` / `channel`；通道可选 `WX_MP` 微信公众号、`WX_QY_ROBOT` 企业微信、`DING_ROBOT` 钉钉、`FEI_SHU_ROBOT` 飞书、`BARK`、`EMAIL`、`SMS_VOICE`、`CMCC_NEWMSG`、`CUSTOM_HTTP`，留空走默认或后台渠道聚合 |
 
 任务设置：
 
@@ -247,8 +247,8 @@ curl -H "X-Read-Token: <该会话的查询Token>" \
 | `WEBHOOK_KEYWORD_CLAIMED` | 否 | `已领取` | 关键字 2 |
 | `WEBHOOK_DAY_START_HOUR` | 否 | `4` | 业务日界小时，`0` 表示自然日 0 点起算 |
 | `XXXTUI_SMTP_SERVER` / `XXXTUI_SMTP_PORT` | 否 | `smtp.163.com` / `465` | SMTP 配置 |
-| `XXXTUI_MAIL_USER` / `XXXTUI_MAIL_PASS` | 是（密码） | 发件人默认 `zlzzz122@163.com` | 发件邮箱与授权码（**仓库内不保存授权码**，本地青龙脚本保留了原默认值） |
-| `XXXTUI_MAIL_TO` | 否 | `1554764876@qq.com` | 收件人，逗号分隔 |
+| `XXXTUI_MAIL_USER` / `XXXTUI_MAIL_PASS` | 是（密码） | 运行脚本时由参数/环境变量指定 | 发件邮箱与授权码（**仓库内不保存授权码**） |
+| `XXXTUI_MAIL_TO` | 否 | 运行脚本时由参数/环境变量指定 | 收件人，逗号分隔 |
 | `XXXTUI_MAIL_FROMNAME` | 否 | `1panel-ali` | 发件人显示名 |
 
 青龙容器里先安装依赖：`pip3 install requests`（api 模式）；mysql 模式另加 `pip3 install pymysql`。  
