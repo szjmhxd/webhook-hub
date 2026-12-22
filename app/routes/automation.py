@@ -73,6 +73,8 @@ NOTIFIER_FORM_FIELDS = (
     "notify_webhook_body_template", "notify_webhook_content_type",
     "notify_ws_url", "notify_ws_headers",
     "notify_email_to", "notify_email_subject_prefix",
+    "notify_email_smtp_host", "notify_email_smtp_port", "notify_email_smtp_user",
+    "notify_email_smtp_pass", "notify_email_smtp_from_name",
     "notify_pp_token", "notify_pp_topic", "notify_pp_template",
     "notify_xt_token", "notify_xt_api_base", "notify_xt_channel",
 )
@@ -119,6 +121,11 @@ def _task_values(task: dict | None = None, submitted: dict | None = None) -> dic
         "notify_ws_headers": ws.get("headers") or "",
         "notify_email_to": email.get("to") or "",
         "notify_email_subject_prefix": email.get("subject_prefix") or "",
+        "notify_email_smtp_host": email.get("smtp_host") or "",
+        "notify_email_smtp_port": str(email.get("smtp_port") or 465),
+        "notify_email_smtp_user": email.get("smtp_user") or "",
+        "notify_email_smtp_pass": "",
+        "notify_email_smtp_from_name": email.get("smtp_from_name") or "Webhook Hub",
         "notify_pp_token": "",
         "notify_pp_topic": pp.get("topic") or "",
         "notify_pp_template": pp.get("template") or "txt",
@@ -164,6 +171,8 @@ def _submitted_task_values(form) -> dict:
         result[field] = str(form.get(field) or "").strip()
     result["notify_webhook_method"] = result["notify_webhook_method"].upper() or "POST"
     result["notify_webhook_content_type"] = result["notify_webhook_content_type"] or "application/json"
+    result["notify_email_smtp_port"] = result["notify_email_smtp_port"] or "465"
+    result["notify_email_smtp_from_name"] = result["notify_email_smtp_from_name"] or "Webhook Hub"
     result["notify_pp_template"] = result["notify_pp_template"] or "txt"
     result["notify_xt_api_base"] = result["notify_xt_api_base"] or "https://wx.xtuis.cn"
     return result
@@ -208,13 +217,39 @@ def _parse_and_validate_notifiers(values: dict, existing: dict | None, errors: l
             })
         elif ctype == "email":
             to = values.get("notify_email_to") or ""
+            smtp_host = values.get("notify_email_smtp_host") or ""
+            smtp_user = values.get("notify_email_smtp_user") or ""
+            smtp_pass = values.get("notify_email_smtp_pass") or str(old.get("smtp_password") or "")
+            smtp_from_name = values.get("notify_email_smtp_from_name") or "Webhook Hub"
+            try:
+                smtp_port = int(values.get("notify_email_smtp_port") or "465")
+            except (TypeError, ValueError):
+                smtp_port = -1
             if not to:
                 errors.append("邮箱通知至少填写一个收件人。")
             elif "@" not in to:
                 errors.append("邮箱收件人格式不正确。")
+            if not smtp_host:
+                errors.append("邮箱通知需要填写 SMTP 服务器（如 smtp.163.com）。")
+            elif "://" in smtp_host or any(ch.isspace() for ch in smtp_host):
+                errors.append("SMTP 服务器只需填写主机名，例如 smtp.163.com。")
+            if smtp_port < 1 or smtp_port > 65535:
+                errors.append("SMTP 端口需为 1~65535 的整数，例如 465。")
+            if not smtp_user:
+                errors.append("邮箱通知需要填写 SMTP 账号。")
+            if not smtp_pass:
+                errors.append("邮箱通知需要填写 SMTP 授权码/密码。")
             notifiers.append({
                 "type": "email",
-                "config": {"to": to, "subject_prefix": values.get("notify_email_subject_prefix") or ""},
+                "config": {
+                    "to": to,
+                    "subject_prefix": values.get("notify_email_subject_prefix") or "",
+                    "smtp_host": smtp_host,
+                    "smtp_port": smtp_port if smtp_port > 0 else 465,
+                    "smtp_user": smtp_user,
+                    "smtp_password": smtp_pass,
+                    "smtp_from_name": smtp_from_name,
+                },
             })
         elif ctype == "pushplus":
             token = values.get("notify_pp_token") or str(old.get("token") or "")
@@ -334,13 +369,15 @@ def _parse_and_validate_task(form, existing: dict | None, titles: list[dict]):
 
 
 def _existing_token_masks(task: dict | None) -> dict[str, str]:
-    masks = {"pushplus": "", "xxtui": ""}
+    masks = {"pushplus": "", "xxtui": "", "email": ""}
     for notifier in (task or {}).get("notifiers") or []:
         if not isinstance(notifier, dict):
             continue
         ctype = notifier.get("type")
         if ctype in masks:
-            masks[ctype] = _mask((notifier.get("config") or {}).get("token"))
+            cfg = notifier.get("config") or {}
+            secret = cfg.get("smtp_password") if ctype == "email" else cfg.get("token")
+            masks[ctype] = _mask(secret)
     return masks
 
 
@@ -371,11 +408,6 @@ def _render_task_form(
         "notify_when_options": NOTIFY_WHEN,
         "form_action": "/admin/tasks/new" if mode == "new" else f"/admin/tasks/{row['id']}/edit",
         "existing_tokens": _existing_token_masks(row),
-        "smtp_ready": bool(
-            request.app.state.settings.smtp_host
-            and request.app.state.settings.smtp_user
-            and request.app.state.settings.smtp_password
-        ),
     }
     return templates.TemplateResponse(request, "task_form.html", context, status_code=status_code)
 

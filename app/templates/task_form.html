@@ -160,7 +160,7 @@
       <input type="checkbox" id="nt-webhook" name="notify_types" value="webhook" {% if 'webhook' in values.notify_types %}checked{% endif %}>
       <label for="nt-webhook"><strong>Webhook</strong> <span class="t-footnote t-secondary"> · POST JSON / GET，可自定义请求头与请求体模板</span></label>
     </div>
-    <div class="notifier-block" data-notifier-section="webhook">
+    <div class="notifier-block{% if 'webhook' not in values.notify_types %} hidden{% endif %}" data-notifier-section="webhook">
       <div class="field-group">
         <label class="field-label" for="f-nt-wh-url">目标 URL</label>
         <input class="field field--mono" id="f-nt-wh-url" name="notify_webhook_url" type="url" value="{{ values.notify_webhook_url }}"
@@ -196,7 +196,7 @@
       <input type="checkbox" id="nt-websocket" name="notify_types" value="websocket" {% if 'websocket' in values.notify_types %}checked{% endif %}>
       <label for="nt-websocket"><strong>WebSocket</strong> <span class="t-footnote t-secondary"> · 连接目标地址发送一条 JSON 后断开</span></label>
     </div>
-    <div class="notifier-block" data-notifier-section="websocket">
+    <div class="notifier-block{% if 'websocket' not in values.notify_types %} hidden{% endif %}" data-notifier-section="websocket">
       <div class="field-group">
         <label class="field-label" for="f-nt-ws-url">WebSocket 地址</label>
         <input class="field field--mono" id="f-nt-ws-url" name="notify_ws_url" type="text" value="{{ values.notify_ws_url }}"
@@ -211,30 +211,59 @@
 
     <div class="check-row">
       <input type="checkbox" id="nt-email" name="notify_types" value="email" {% if 'email' in values.notify_types %}checked{% endif %}>
-      <label for="nt-email"><strong>邮箱</strong> <span class="t-footnote t-secondary"> · 通过服务端 SMTP 发送</span></label>
+      <label for="nt-email"><strong>邮箱</strong> <span class="t-footnote t-secondary"> · 在当前任务内配置 SMTP 发件账号</span></label>
     </div>
-    <div class="notifier-block" data-notifier-section="email">
-      {% if not smtp_ready %}
-      <div class="notice notice--error" role="alert">服务容器还没有配置 SMTP_HOST / SMTP_USER / SMTP_PASS，邮箱渠道暂时无法发送。</div>
-      {% endif %}
+    <div class="notifier-block{% if 'email' not in values.notify_types %} hidden{% endif %}" data-notifier-section="email">
+      <div class="filter-grid">
+        <div class="field-group">
+          <label class="field-label" for="f-nt-email-host">SMTP 服务器</label>
+          <input class="field field--mono" id="f-nt-email-host" name="notify_email_smtp_host" type="text"
+                 value="{{ values.notify_email_smtp_host }}" placeholder="smtp.163.com" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="f-nt-email-port">SMTP 端口</label>
+          <input class="field field--mono" id="f-nt-email-port" name="notify_email_smtp_port" type="number" min="1" max="65535" step="1"
+                 value="{{ values.notify_email_smtp_port or '465' }}" placeholder="465" inputmode="numeric">
+        </div>
+      </div>
+      <div class="filter-grid">
+        <div class="field-group">
+          <label class="field-label" for="f-nt-email-user">SMTP 账号</label>
+          <input class="field" id="f-nt-email-user" name="notify_email_smtp_user" type="text"
+                 value="{{ values.notify_email_smtp_user }}" placeholder="zlzzz122@163.com" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="f-nt-email-pass">SMTP 授权码 / 密码</label>
+          <input class="field field--mono" id="f-nt-email-pass" name="notify_email_smtp_pass" type="password" value=""
+                 placeholder="{% if existing_tokens.email %}当前：{{ existing_tokens.email }}（留空不修改）{% else %}邮箱 SMTP 授权码{% endif %}"
+                 autocomplete="new-password" spellcheck="false">
+        </div>
+      </div>
       <div class="field-group">
         <label class="field-label" for="f-nt-email-to">收件人</label>
         <input class="field" id="f-nt-email-to" name="notify_email_to" type="text" value="{{ values.notify_email_to }}"
                placeholder="1554764876@qq.com，多个用英文逗号分隔" autocomplete="off">
       </div>
-      <div class="field-group">
-        <label class="field-label" for="f-nt-email-prefix">主题前缀（可选）</label>
-        <input class="field" id="f-nt-email-prefix" name="notify_email_subject_prefix" type="text"
-               value="{{ values.notify_email_subject_prefix }}" placeholder="如：[提醒]">
+      <div class="filter-grid">
+        <div class="field-group">
+          <label class="field-label" for="f-nt-email-from-name">发件人显示名（可选）</label>
+          <input class="field" id="f-nt-email-from-name" name="notify_email_smtp_from_name" type="text"
+                 value="{{ values.notify_email_smtp_from_name or 'Webhook Hub' }}" placeholder="1panel-ali">
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="f-nt-email-prefix">主题前缀（可选）</label>
+          <input class="field" id="f-nt-email-prefix" name="notify_email_subject_prefix" type="text"
+                 value="{{ values.notify_email_subject_prefix }}" placeholder="如：[提醒]">
+        </div>
       </div>
-      <span class="field-hint">发件账号来自服务环境变量 SMTP_HOST / SMTP_PORT / SMTP_USER / SMTP_PASS / SMTP_FROM_NAME（兼容 XXXTUI_* 旧变量）。</span>
+      <span class="field-hint">SMTP 配置只保存在当前任务里，不依赖容器环境变量；465 端口使用 SSL，其他端口使用 STARTTLS，发件地址使用上面的 SMTP 账号。</span>
     </div>
 
     <div class="check-row">
       <input type="checkbox" id="nt-pushplus" name="notify_types" value="pushplus" {% if 'pushplus' in values.notify_types %}checked{% endif %}>
       <label for="nt-pushplus"><strong>PushPlus</strong> <span class="t-footnote t-secondary"> · 微信推送</span></label>
     </div>
-    <div class="notifier-block" data-notifier-section="pushplus">
+    <div class="notifier-block{% if 'pushplus' not in values.notify_types %} hidden{% endif %}" data-notifier-section="pushplus">
       <div class="field-group">
         <label class="field-label" for="f-nt-pp-token">Token</label>
         <input class="field field--mono" id="f-nt-pp-token" name="notify_pp_token" type="password" value="{{ values.notify_pp_token }}"
@@ -261,7 +290,7 @@
       <input type="checkbox" id="nt-xxtui" name="notify_types" value="xxtui" {% if 'xxtui' in values.notify_types %}checked{% endif %}>
       <label for="nt-xxtui"><strong>XXTUI（虾推啥）</strong> <span class="t-footnote t-secondary"> · GET {api_base}/{token}.send</span></label>
     </div>
-    <div class="notifier-block" data-notifier-section="xxtui">
+    <div class="notifier-block{% if 'xxtui' not in values.notify_types %} hidden{% endif %}" data-notifier-section="xxtui">
       <div class="field-group">
         <label class="field-label" for="f-nt-xt-token">Token</label>
         <input class="field field--mono" id="f-nt-xt-token" name="notify_xt_token" type="password" value="{{ values.notify_xt_token }}"

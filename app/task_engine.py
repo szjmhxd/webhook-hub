@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 from email.header import Header
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+from email.utils import formataddr
 from typing import Any
 
 from .message_view import clean_summary, extract_key_fields
@@ -406,25 +407,39 @@ def send_email(settings, config: dict[str, Any], subject: str, body: str) -> str
     recipients = [x.strip() for x in re.split(r"[,;\n]+", str(config.get("to") or "")) if x.strip()]
     if not recipients:
         raise RuntimeError("收件人未配置")
-    if not settings.smtp_host or not settings.smtp_user or not settings.smtp_password:
-        raise RuntimeError("服务未配置 SMTP_HOST / SMTP_USER / SMTP_PASS")
+    host = str(config.get("smtp_host") or "").strip()
+    user = str(config.get("smtp_user") or "").strip()
+    password = str(config.get("smtp_password") or "")
+    if not host:
+        raise RuntimeError("SMTP 服务器未配置")
+    if not user:
+        raise RuntimeError("SMTP 账号未配置")
+    if not password:
+        raise RuntimeError("SMTP 授权码未配置")
+    try:
+        port = int(config.get("smtp_port") or 465)
+    except (TypeError, ValueError):
+        raise RuntimeError("SMTP 端口无效")
+    if port < 1 or port > 65535:
+        raise RuntimeError("SMTP 端口无效")
+    from_name = str(config.get("smtp_from_name") or "Webhook Hub").strip() or "Webhook Hub"
     prefix = str(config.get("subject_prefix") or "").strip()
     full_subject = f"{prefix}{subject}" if prefix else subject
     msg = MIMEMultipart()
-    sender = settings.smtp_from or settings.smtp_user
-    msg["From"] = f"{settings.smtp_from_name} <{sender}>"
+    sender = user
+    msg["From"] = formataddr((from_name, sender))
     msg["To"] = ", ".join(recipients)
     msg["Subject"] = Header(full_subject, "utf-8")
     msg.attach(MIMEText(body, "plain", "utf-8"))
     try:
-        if int(settings.smtp_port) == 465:
-            server = smtplib.SMTP_SSL(settings.smtp_host, int(settings.smtp_port), timeout=15, context=ssl.create_default_context())
+        if port == 465:
+            server = smtplib.SMTP_SSL(host, port, timeout=15, context=ssl.create_default_context())
         else:
-            server = smtplib.SMTP(settings.smtp_host, int(settings.smtp_port), timeout=15)
+            server = smtplib.SMTP(host, port, timeout=15)
         with server:
-            if int(settings.smtp_port) != 465:
+            if port != 465:
                 server.starttls(context=ssl.create_default_context())
-            server.login(settings.smtp_user, settings.smtp_password)
+            server.login(user, password)
             server.sendmail(sender, recipients, msg.as_string())
     except Exception as exc:  # noqa: BLE001
         raise RuntimeError(f"邮件发送失败：{exc}") from exc

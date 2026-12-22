@@ -135,11 +135,6 @@ def make_client(store=None):
         admin_password=PASSWORD,
         admin_username="admin",
         session_secret=SECRET,
-        smtp_host="smtp.example.com",
-        smtp_port=465,
-        smtp_user="from@example.com",
-        smtp_password="pass",
-        smtp_from_name="Hub",
     )
     store = store or FakeTaskStore()
     app = create_app(settings, store)
@@ -465,7 +460,7 @@ def test_send_websocket_sends_json_payload():
         server.shutdown()
 
 
-def test_send_email_uses_smtp_settings(monkeypatch):
+def test_send_email_uses_task_own_smtp_config(monkeypatch):
     calls = {}
 
     class FakeSMTP:
@@ -486,16 +481,22 @@ def test_send_email_uses_smtp_settings(monkeypatch):
             calls["send"] = (sender, recipients, msg)
 
     monkeypatch.setattr(smtplib, "SMTP_SSL", FakeSMTP)
-    settings = Settings(
-        admin_password=PASSWORD, admin_username="admin", session_secret=SECRET,
-        smtp_host="smtp.example.com", smtp_port=465, smtp_user="from@example.com",
-        smtp_password="secret", smtp_from="", smtp_from_name="Hub",
-    )
-    assert send_email(settings, {"to": "a@example.com,b@example.com", "subject_prefix": "[提醒] "}, "标题", "正文") == "ok"
-    assert calls["host"] == "smtp.example.com" and calls["port"] == 465
-    assert calls["login"] == ("from@example.com", "secret")
+    # 不需要服务环境变量，所有 SMTP 参数都来自任务自己的配置
+    settings = Settings(admin_password=PASSWORD, admin_username="admin", session_secret=SECRET)
+    config = {
+        "to": "a@example.com,b@example.com",
+        "subject_prefix": "[提醒] ",
+        "smtp_host": "smtp.163.com",
+        "smtp_port": 465,
+        "smtp_user": "from@163.com",
+        "smtp_password": "secret",
+        "smtp_from_name": "1panel-ali",
+    }
+    assert send_email(settings, config, "标题", "正文") == "ok"
+    assert calls["host"] == "smtp.163.com" and calls["port"] == 465
+    assert calls["login"] == ("from@163.com", "secret")
     sender, recipients, msg = calls["send"]
-    assert sender == "from@example.com"
+    assert sender == "from@163.com"
     assert recipients == ["a@example.com", "b@example.com"]
     parsed = message_from_string(msg)
     subject = "".join(
@@ -503,7 +504,20 @@ def test_send_email_uses_smtp_settings(monkeypatch):
         for part, charset in decode_header(parsed["Subject"])
     )
     assert subject == "[提醒]标题"
-    assert parsed["From"] == "Hub <from@example.com>"
+    assert parsed["From"] == "1panel-ali <from@163.com>"
+
+    for key, expected in (
+        ("smtp_host", "SMTP 服务器未配置"),
+        ("smtp_user", "SMTP 账号未配置"),
+        ("smtp_password", "SMTP 授权码未配置"),
+    ):
+        broken = dict(config)
+        broken[key] = ""
+        try:
+            send_email(settings, broken, "标题", "正文")
+            assert False, f"should fail when {key} empty"
+        except RuntimeError as exc:
+            assert expected in str(exc)
 
 
 # ---------- 后台路由 ----------
@@ -537,6 +551,26 @@ def _base_task_data(token: str, **extra):
     return data
 
 
+def _email_fields(**extra):
+    data = {
+        "notify_email_to": "a@b.com",
+        "notify_email_smtp_host": "smtp.163.com",
+        "notify_email_smtp_port": "465",
+        "notify_email_smtp_user": "from@163.com",
+        "notify_email_smtp_pass": "email-secret-123",
+        "notify_email_smtp_from_name": "1panel-ali",
+    }
+    data.update(extra)
+    return data
+
+
+def _section_classes(html: str) -> dict[str, str]:
+    return {
+        name: classes
+        for classes, name in re.findall(r'<div class="([^"]*)" data-notifier-section="([^"]+)"', html)
+    }
+
+
 def test_task_crud_inline_notifiers_and_run_test(monkeypatch):
     client, store, _settings = make_client()
     login(client)
@@ -544,12 +578,16 @@ def test_task_crud_inline_notifiers_and_run_test(monkeypatch):
     assert "bettergi" in page.text
     assert "通知渠道（仅当前任务生效）" in page.text
     assert "/admin/channels/new" not in page.text
+    assert "/static/app.js?v=" in page.text
+    # 默认未勾选任何渠道，各渠道配置区都不展示
+    classes = _section_classes(page.text)
+    assert set(classes) == {"webhook", "websocket", "email", "pushplus", "xxtui"}
+    assert all("hidden" in cls.split() for cls in classes.values())
     token = csrf_from(page.text)
 
     data = _base_task_data(
         token,
         notify_types=["email", "pushplus", "webhook"],
-        notify_email_to="a@b.com",
         notify_email_subject_prefix="[提醒]",
         notify_pp_token="ptoken-123456",
         notify_pp_topic="group1",
@@ -558,6 +596,7 @@ def test_task_crud_inline_notifiers_and_run_test(monkeypatch):
         notify_webhook_method="POST",
         notify_webhook_headers="X-Token: abc",
         notify_webhook_content_type="application/json",
+        **_email_fields(),
     )
     resp = client.post("/admin/tasks/new", data=data, follow_redirects=False)
     assert resp.status_code == 303 and resp.headers["location"] == "/admin/tasks?notice=task_created"
@@ -566,7 +605,15 @@ def test_task_crud_inline_notifiers_and_run_test(monkeypatch):
     assert len(task["conditions"]) == 2
     assert task["notify_when"] == "unmatched"
     by_type = {n["type"]: n["config"] for n in task["notifiers"]}
-    assert by_type["email"] == {"to": "a@b.com", "subject_prefix": "[提醒]"}
+    assert by_type["email"] == {
+        "to": "a@b.com",
+        "subject_prefix": "[提醒]",
+        "smtp_host": "smtp.163.com",
+        "smtp_port": 465,
+        "smtp_user": "from@163.com",
+        "smtp_password": "email-secret-123",
+        "smtp_from_name": "1panel-ali",
+    }
     assert by_type["pushplus"] == {"token": "ptoken-123456", "topic": "group1", "template": "txt"}
     assert by_type["webhook"]["url"] == "http://192.168.10.77:9000/hook"
 
@@ -578,27 +625,54 @@ def test_task_crud_inline_notifiers_and_run_test(monkeypatch):
     assert "ptoken-123456" not in page.text
     assert "pto*******456" in page.text
 
-    # 编辑表单不回显完整 Token，但有脱敏提示
+    # 编辑表单不回显完整 Token / 授权码，但有脱敏提示；只展示已勾选渠道的配置区
     edit = client.get("/admin/tasks/1/edit")
     assert "0 21 * * *" in edit.text
     assert "ptoken-123456" not in edit.text
     assert "pto*******456" in edit.text
+    assert "email-secret-123" not in edit.text
+    assert "留空不修改" in edit.text
+    assert "smtp.163.com" in edit.text and "from@163.com" in edit.text
+    classes = _section_classes(edit.text)
+    assert "hidden" not in classes["email"].split()
+    assert "hidden" not in classes["pushplus"].split()
+    assert "hidden" not in classes["webhook"].split()
+    assert "hidden" in classes["websocket"].split()
+    assert "hidden" in classes["xxtui"].split()
 
-    # 编辑时留空 PushPlus token 保留原值，并改为单渠道
+    # 编辑时留空 PushPlus token / SMTP 授权码保留原值，并改为仅邮箱渠道
     resp = client.post("/admin/tasks/1/edit", data=_base_task_data(
         csrf_from(edit.text),
         title="bettergi", name="改名任务",
         scope_type="recent", scope_hours="12", condition_logic="any",
         cond_type=["field_equals"], cond_path=["event"], cond_value=["daily.reward"],
         notify_when="matched",
-        notify_types=["pushplus"],
-        notify_pp_token="", notify_pp_topic="group2", notify_pp_template="markdown",
+        notify_types=["email"],
+        **_email_fields(
+            notify_email_smtp_pass="",
+            notify_email_smtp_port="587",
+            notify_email_smtp_host="smtp.example.com",
+            notify_email_to="c@d.com",
+            notify_email_smtp_from_name="提醒助手",
+            notify_email_subject_prefix="[每日]",
+        ),
     ), follow_redirects=False)
     assert resp.status_code == 303
     task = store.get_task(1)
     assert task["name"] == "改名任务" and task["scope_type"] == "recent" and task["scope_hours"] == 12
     assert task["conditions"] == [{"type": "field_equals", "path": "event", "value": "daily.reward"}]
-    assert task["notifiers"] == [{"type": "pushplus", "config": {"token": "ptoken-123456", "topic": "group2", "template": "markdown"}}]
+    assert task["notifiers"] == [{
+        "type": "email",
+        "config": {
+            "to": "c@d.com",
+            "subject_prefix": "[每日]",
+            "smtp_host": "smtp.example.com",
+            "smtp_port": 587,
+            "smtp_user": "from@163.com",
+            "smtp_password": "email-secret-123",
+            "smtp_from_name": "提醒助手",
+        },
+    }]
 
     # 立即运行
     import app.routes.automation as automation_module
@@ -642,7 +716,7 @@ def test_task_validation_cron_and_notifier_fields():
     assert bad.status_code == 400 and "至少配置一种通知渠道" in bad.text
 
     # 非法 cron
-    bad = client.post("/admin/tasks/new", data=_base_task_data(token, cron_expr="bad cron", notify_types=["email"], notify_email_to="a@b.com"), follow_redirects=False)
+    bad = client.post("/admin/tasks/new", data=_base_task_data(token, cron_expr="bad cron", notify_types=["email"], **_email_fields()), follow_redirects=False)
     assert bad.status_code == 400 and "cron 表达式无效" in bad.text
 
     # Webhook 地址
@@ -653,9 +727,24 @@ def test_task_validation_cron_and_notifier_fields():
     bad = client.post("/admin/tasks/new", data=_base_task_data(token, notify_types=["websocket"], notify_ws_url="http://x"), follow_redirects=False)
     assert bad.status_code == 400 and "ws://" in bad.text
 
-    # 邮箱缺少收件人
-    bad = client.post("/admin/tasks/new", data=_base_task_data(token, notify_types=["email"], notify_email_to=""), follow_redirects=False)
+    # 邮箱缺少收件人 / SMTP 服务器 / 端口 / 账号 / 授权码
+    bad = client.post("/admin/tasks/new", data=_base_task_data(token, notify_types=["email"], **_email_fields(notify_email_to="")), follow_redirects=False)
     assert bad.status_code == 400 and "收件人" in bad.text
+    bad = client.post("/admin/tasks/new", data=_base_task_data(token, notify_types=["email"], **_email_fields(notify_email_smtp_host="")), follow_redirects=False)
+    assert bad.status_code == 400 and "SMTP 服务器" in bad.text
+    bad = client.post("/admin/tasks/new", data=_base_task_data(token, notify_types=["email"], **_email_fields(notify_email_smtp_host="https://smtp.163.com")), follow_redirects=False)
+    assert bad.status_code == 400 and "只需填写主机名" in bad.text
+    bad = client.post("/admin/tasks/new", data=_base_task_data(token, notify_types=["email"], **_email_fields(notify_email_smtp_port="70000")), follow_redirects=False)
+    assert bad.status_code == 400 and "SMTP 端口" in bad.text
+    bad = client.post("/admin/tasks/new", data=_base_task_data(token, notify_types=["email"], **_email_fields(notify_email_smtp_user="")), follow_redirects=False)
+    assert bad.status_code == 400 and "SMTP 账号" in bad.text
+    bad = client.post("/admin/tasks/new", data=_base_task_data(token, notify_types=["email"], **_email_fields(notify_email_smtp_pass="")), follow_redirects=False)
+    assert bad.status_code == 400 and "授权码" in bad.text
+
+    # 提交出错时保留已勾选的邮箱配置区展示，未勾选渠道仍隐藏
+    classes = _section_classes(bad.text)
+    assert "hidden" not in classes["email"].split()
+    assert "hidden" in classes["webhook"].split()
 
     # PushPlus / XXTUI 缺少 token
     bad = client.post("/admin/tasks/new", data=_base_task_data(token, notify_types=["pushplus"], notify_pp_token=""), follow_redirects=False)
@@ -670,10 +759,10 @@ def test_task_validation_cron_and_notifier_fields():
         notify_types=["webhook", "websocket", "email", "pushplus", "xxtui"],
         notify_webhook_url="http://x/hook",
         notify_ws_url="ws://x/ws",
-        notify_email_to="a@b.com",
         notify_pp_token="pt",
         notify_xt_token="xt",
         notify_xt_api_base="https://wx.xtuis.cn",
+        **_email_fields(),
     ), follow_redirects=False)
     assert ok.status_code == 303
     assert len(store.tasks[0]["notifiers"]) == 5

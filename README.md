@@ -16,7 +16,7 @@
 - **消息展示**：JSON 消息里内嵌的图片（`data:image/...;base64` 或裸 base64 的 JPEG/PNG/GIF/WEBP，如 BetterGI 的 `screenshot` 字段）会自动在列表显示缩略图、详情页显示原图，原始内容中省略 base64；每个会话可配置「关键字段」（逗号分隔，支持 `data.title` 这类点路径），消息列表与详情页突出展示这些字段的值。
 - **只读查询 API**：`GET /api/messages`（供青龙定时脚本使用，也可用只读 MySQL 账号直连）。鉴权支持全局 `READ_API_TOKEN`（可查所有会话），也支持每个会话在编辑页单独设置「查询 API Token」：仅全局 Token / 独立静态 / 独立动态（默认规则同动态接收 Token：明文=会话标识，密钥=UTC+8 日期 YYYYMMDD，HMAC-SHA256 前 32 位，规则可调）；会话独立 Token 只能查询带 `source=<该会话标识>` 的请求。「仅全局 Token」不会使用接收消息的 Token，全局 `READ_API_TOKEN` 未配置时无法查询。
 - **会话定时任务**：每个会话可创建多条定时任务，每条可写多行 5 段 cron（按 Asia/Shanghai 解释，同一分钟只触发一次）；可配置查询范围（今日业务日界起 / 最近 N 小时 / 全部历史）、判断条件（内容包含、JSON 字段等于/包含，条件全部/任一满足，且兼容 `\uXXXX` 转义中文）、通知时机（符合条件时通知 / 不符合条件时通知）。任务列表支持立即运行、启停、编辑、删除，并记录最近运行状态与说明。
-- **任务独立通知渠道**：每个会话的每条定时任务单独配置通知渠道，可多选：Webhook（POST JSON 或 GET，支持自定义请求头与请求体模板）、WebSocket（向目标 WS 地址发送 JSON）、邮箱（SMTP）、PushPlus、XXTUI（虾推啥）。每个任务可点「测试通知」验证；Token/密码在列表中脱敏，编辑时留空不修改。
+- **任务独立通知渠道**：每个会话的每条定时任务单独配置通知渠道，可多选：Webhook（POST JSON 或 GET，支持自定义请求头与请求体模板）、WebSocket（向目标 WS 地址发送 JSON）、邮箱（任务内独立填写 SMTP 服务器、端口、账号、授权码与发件人显示名）、PushPlus、XXTUI（虾推啥）。每个任务可点「测试通知」验证；Token/授权码在列表中脱敏，编辑时留空不修改。
 - **自动清理**：每个会话可单独设置消息保留天数（跟随全局默认 30 天 / 自定义 1~3650 天 / 永久保留）；后台每小时检查一次，也可在「消息」页手动触发；会话删除后的残留消息按全局天数清理。
 - **日志脱敏**：访问日志中 `/hook/<会话>/<token>` 的 token 显示为 `***`；静态 Token 不在页面与日志中明文回显。
 
@@ -130,12 +130,8 @@ curl -s http://127.0.0.1:8787/api/health   # version 变为新短 commit 即上�
 | `RETENTION_DAYS` | `30` | 默认保留天数（未单独设置保留规则的会话/已删除会话的残留消息使用） |
 | `CLEANUP_INTERVAL_SECONDS` | `3600` | 过期清理检查间隔（秒） |
 | `TASK_POLL_INTERVAL_SECONDS` | `15` | 后台检查会话定时任务 cron 的间隔（秒，5~300） |
-| `SMTP_HOST` | 空 | 邮箱渠道 SMTP 服务器；兼容旧变量 `XXXTUI_SMTP_SERVER` |
-| `SMTP_PORT` | `465` | SMTP 端口（465 用 SSL，其他端口尝试 STARTTLS）；兼容 `XXXTUI_SMTP_PORT` |
-| `SMTP_USER` | 空 | SMTP 登录账号（也作为默认发件地址）；兼容 `XXXTUI_MAIL_USER` |
-| `SMTP_PASS` | 空 | SMTP 授权码/密码；兼容 `XXXTUI_MAIL_PASS` |
-| `SMTP_FROM` | 同 `SMTP_USER` | 发件地址 |
-| `SMTP_FROM_NAME` | `Webhook Hub` | 发件人显示名；兼容 `XXXTUI_MAIL_FROMNAME` |
+
+> 邮箱通知的 SMTP 服务器、端口、账号、授权码、发件人显示名均在每条定时任务里单独配置，不使用容器环境变量。
 
 ## 使用流程
 
@@ -211,7 +207,7 @@ curl -H "X-Read-Token: <该会话的查询Token>" \
 |---|---|---|
 | Webhook | 目标 URL、方法、请求头（可选）、请求体模板（可选） | 默认 POST 结构化 JSON；GET 时发 `title` / `content` 查询参数 |
 | WebSocket | ws:// 或 wss:// 地址、请求头（可选） | 触发时连接并发送一条 JSON 后断开 |
-| 邮箱 | 收件人、主题前缀（可选） | SMTP 账号来自服务环境变量 `SMTP_*`（兼容 `XXXTUI_*`） |
+| 邮箱 | 收件人、SMTP 服务器、SMTP 端口、SMTP 账号、SMTP 授权码/密码、发件人显示名（可选）、主题前缀（可选） | SMTP 配置只保存在当前任务内；465 端口用 SSL，其他端口用 STARTTLS，发件地址使用 SMTP 账号 |
 | PushPlus | Token、群组编码（可选）、模板 | 调用 `https://www.pushplus.plus/send` |
 | XXTUI（虾推啥） | Token、API 地址、推送通道（可选） | GET `{api_base}/{token}.send?text=&desp=` |
 
@@ -221,7 +217,7 @@ curl -H "X-Read-Token: <该会话的查询Token>" \
 - Cron 可写多行（每行一条标准 5 段表达式，按北京时间），任意一行到点触发；
 - 查询范围支持「今日业务日界起（可设 0~23 点，默认 4 点）」「最近 N 小时」「全部历史」；
 - 条件支持多行：内容包含 / JSON 字段等于 / JSON 字段包含，可选全部满足或任一满足；通知时机可选符合条件时通知或不符合条件时通知（例如每日检查未领取）；
-- 在本任务表单内勾选一个或多个通知渠道并填写该任务专属参数；不同任务可配完全不同的渠道和参数（同一任务每种渠道最多一条）。
+- 勾选一个或多个通知渠道并填写该任务专属参数；只展示已勾选渠道的配置区，不同任务可配完全不同的渠道和参数（同一任务每种渠道最多一条）。
 
 任务列表支持「立即运行」和「测试通知」验证结果。会话删除时，该会话的定时任务一并删除。
 
