@@ -278,3 +278,8 @@ CREATE TABLE titles (
 - 会话级关键字段（v1.7）：`titles.display_fields` JSON 数组（旧库启动自动补列），会话编辑页「消息展示」可配置最多 12 个字段路径（逗号分隔，支持 `data.title`、`items.0.name` 等点路径，并提示最近一条消息包含的字段）；消息列表与详情页突出展示这些字段的值，底层通过 MySQL `JSON_EXTRACT` 仅取所需字段，不把完整 body 拉回应用层。测试增至 65 项。
 - SQL 百分号转义修复（v1.7）：消息列表用于标记内嵌图片的 `LIKE '%/9j/%'` 等字面量 `%` 在 pymysql 带参数执行时会触发 `unsupported format character '/'`，已全部转义为 `%%`，并新增模拟 pymysql `%` 格式化的回归测试。
 - 待 NAS 部署后确认：反向代理/HTTPS、MySQL 实际连接信息、BetterGI 真实推送样本关键字校准、NAS 上 watchtower 自动拉取重启实测。
+- 内置会话定时任务与多渠道通知（v1.8）：
+  - 新增 `notify_channels` 表（name/type/config/enabled；类型支持 webhook、websocket、email、pushplus、xxtui）与 `session_tasks` 表（所属会话 title、名称、启用、cron_expr 多行、查询范围 today/recent/all、业务日起点小时、回溯小时数、条件逻辑 all/any、conditions JSON、notify_when matched/unmatched、channel_ids JSON、最近运行状态）。
+  - 新增 `app/task_engine.py`：后台调度循环（`TASK_POLL_INTERVAL_SECONDS` 默认 15 秒）按 Asia/Shanghai 的 croniter 匹配，同一任务同一分钟不重复触发；查询消息后本地判断关键字（兼容 `\uXXXX` 转义）与 JSON 字段条件；按任务勾选渠道逐个发送，支持部分失败记录；Webhook 支持 POST JSON/自定义模板/GET，WebSocket 发送 JSON，邮箱走 SMTP（`SMTP_*`，兼容 `XXXTUI_*`），PushPlus 调 `/send`，XXTUI 调 `{api_base}/{token}.send`。
+  - 新增 `/admin/tasks`（列表/新建/编辑/启停/删除/立即运行，按会话筛选）与 `/admin/channels`（列表/新建/编辑/启停/删除/发送测试）；侧边栏与底部标签栏新增「定时任务」「通知渠道」；会话列表增加该会话的任务数量入口；会话删除时关联任务一并删除。
+  - 依赖新增 `croniter==6.0.0`、`websockets==13.1`；测试增至 80 项；页面复用既有 Apple 风格 tokens 并已通过 `scripts/contrast.mjs` 校验。

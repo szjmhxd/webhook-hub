@@ -1,0 +1,205 @@
+{% extends "admin_base.html" %}
+{% block title %}{{ '新建定时任务' if mode == 'new' else '编辑定时任务' }} · Webhook Hub{% endblock %}
+{% block page_title %}{{ '新建定时任务' if mode == 'new' else '编辑定时任务' }}{% endblock %}
+
+{% block toolbar_actions %}
+  <a class="btn btn--plain btn--compact" href="/admin/tasks">‹ 返回定时任务</a>
+{% endblock %}
+
+{% block content %}
+{% if errors %}
+<div class="notice notice--error" role="alert">
+  <div>
+    {% for e in errors %}<div>{{ e }}</div>{% endfor %}
+  </div>
+</div>
+{% endif %}
+
+{% if not titles %}
+<div class="notice notice--error" role="alert">
+  还没有任何会话，请先到 <a href="/admin/titles/new">会话管理</a> 创建一个会话。
+</div>
+{% endif %}
+
+<form method="post" action="{{ form_action }}" novalidate>
+  <input type="hidden" name="csrf_token" value="{{ session.csrf }}">
+
+  <p class="list-section-header">基本信息</p>
+  <section class="card">
+    <div class="field-group">
+      <label class="field-label" for="f-title">所属会话</label>
+      <select class="field" id="f-title" name="title" required>
+        <option value="" disabled {% if not values.title %}selected{% endif %}>请选择会话</option>
+        {% for t in titles %}
+        <option value="{{ t.title }}" {% if values.title == t.title %}selected{% endif %}>
+          {{ t.display_name or t.title }}（{{ t.title }}）
+        </option>
+        {% endfor %}
+      </select>
+      <span class="field-hint">同一个会话可以创建多条任务，各自独立设置 cron、判断条件和通知渠道。</span>
+    </div>
+    <div class="field-group">
+      <label class="field-label" for="f-name">任务名称</label>
+      <input class="field" id="f-name" name="name" type="text" required maxlength="80"
+             value="{{ values.name }}" placeholder="如：每日委托奖励检查" autocomplete="off">
+    </div>
+    <div class="switch-row">
+      <div>
+        <div class="field-label" id="lbl-task-enabled">启用该任务</div>
+        <div class="field-hint">停用后定时调度不会执行，仍可手动点「立即运行」测试。</div>
+      </div>
+      <input class="switch" type="checkbox" name="enabled" value="1" aria-labelledby="lbl-task-enabled" {% if values.enabled %}checked{% endif %}>
+    </div>
+  </section>
+
+  <p class="list-section-header">定时规则（cron）</p>
+  <section class="card">
+    <div class="field-group">
+      <label class="field-label" for="f-cron">Cron 表达式（每行一条）</label>
+      <textarea class="field field--mono" id="f-cron" name="cron_expr" rows="4" required
+                spellcheck="false" autocapitalize="off" placeholder="0 11 * * *">{{ values.cron_expr }}</textarea>
+      <span class="field-hint">
+        标准 5 段格式：分 时 日 月 周，按北京时间（Asia/Shanghai）解释。可以写多条，任意一行到点即触发；同一分钟内不会重复执行。例如：<span class="mono">0 11 * * *</span>、<span class="mono">0 21 * * *</span>。
+      </span>
+    </div>
+  </section>
+
+  <p class="list-section-header">查询范围</p>
+  <section class="card">
+    <div class="field-group">
+      <span class="field-label" id="lbl-scope">统计的消息时间范围</span>
+      <div class="segmented" role="radiogroup" aria-labelledby="lbl-scope">
+        {% for key, label in scope_types.items() %}
+        <label><input type="radio" name="scope_type" value="{{ key }}" {% if values.scope_type == key %}checked{% endif %}><span>{{ label }}</span></label>
+        {% endfor %}
+      </div>
+    </div>
+    <div class="filter-grid">
+      <div class="field-group" id="scope-today-section">
+        <label class="field-label" for="f-day-start-hour">业务日起点（0~23 点）</label>
+        <input class="field" id="f-day-start-hour" name="day_start_hour" type="number" min="0" max="23" step="1"
+               value="{{ values.day_start_hour }}" inputmode="numeric">
+        <span class="field-hint">例如填 4：查询范围从今日 04:00 到当前时间；早于 04:00 运行时自动取昨日 04:00 起。</span>
+      </div>
+      <div class="field-group" id="scope-recent-section">
+        <label class="field-label" for="f-scope-hours">最近 N 小时</label>
+        <input class="field" id="f-scope-hours" name="scope_hours" type="number" min="1" max="8760" step="1"
+               value="{{ values.scope_hours }}" inputmode="numeric">
+        <span class="field-hint">从当前时间往前回溯的小时数。</span>
+      </div>
+    </div>
+    <span class="field-hint">「全部历史」不限制起始时间，只限制结束时间为当前时间。</span>
+  </section>
+
+  <p class="list-section-header">是否通知判断</p>
+  <section class="card">
+    <div class="field-group">
+      <label class="field-label" for="f-logic">同一消息的条件组合</label>
+      <select class="field" id="f-logic" name="condition_logic">
+        <option value="all" {% if values.condition_logic == 'all' %}selected{% endif %}>全部满足（且）</option>
+        <option value="any" {% if values.condition_logic == 'any' %}selected{% endif %}>任一满足（或）</option>
+      </select>
+      <span class="field-hint">每条条件都会对查询范围内的每条消息检查；没有填写任何条件时，「任意消息」即视为符合条件。</span>
+    </div>
+
+    <div class="field-group">
+      <div class="row-between">
+        <span class="field-label">条件列表</span>
+        <button class="btn btn--tinted btn--compact" type="button" id="btn-add-condition">添加条件</button>
+      </div>
+      <div id="condition-rows">
+        {% for cond in values.conditions %}
+        <div class="condition-row" data-condition-row>
+          <div class="field-group">
+            <label class="field-label">匹配方式</label>
+            <select class="field" name="cond_type" data-cond-type>
+              {% for key, label in condition_types.items() %}
+              <option value="{{ key }}" {% if cond.type == key %}selected{% endif %}>{{ label }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="field-group cond-path-group">
+            <label class="field-label">JSON 字段路径</label>
+            <input class="field field--mono" name="cond_path" type="text" value="{{ cond.path }}"
+                   placeholder="如 event 或 data.result" spellcheck="false" autocomplete="off">
+          </div>
+          <div class="field-group">
+            <label class="field-label">匹配内容</label>
+            <input class="field" name="cond_value" type="text" value="{{ cond.value }}"
+                   placeholder="如 每日委托奖励" autocomplete="off">
+          </div>
+          <div class="field-group">
+            <button class="btn btn--plain btn--compact" type="button" data-remove-condition>移除</button>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+      <span class="field-hint">
+        「内容包含」同时匹配原文与 <span class="mono">\uXXXX</span> 解码后的中文；JSON 字段路径支持点号，如 <span class="mono">event</span>、<span class="mono">data.result</span>。
+      </span>
+    </div>
+
+    <div class="field-group">
+      <label class="field-label" for="f-notify-when">通知时机</label>
+      <select class="field" id="f-notify-when" name="notify_when">
+        {% for key, label in notify_when_options.items() %}
+        <option value="{{ key }}" {% if values.notify_when == key %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+      <span class="field-hint">选「不符合条件时通知」可用于每日检查：查到领取记录就安静，没查到才发提醒。</span>
+    </div>
+  </section>
+
+  <p class="list-section-header">通知渠道</p>
+  <section class="card">
+    {% if channels %}
+      {% for c in channels %}
+      <div class="check-row">
+        <input type="checkbox" id="ch-{{ c.id }}" name="channel_ids" value="{{ c.id }}"
+               {% if (c.id|string) in values.channel_ids %}checked{% endif %}>
+        <label for="ch-{{ c.id }}">
+          <strong>{{ c.name }}</strong>
+          <span class="badge badge--accent">{{ c.type_label }}</span>
+          {% if not c.enabled %}<span class="badge badge--muted">已停用，运行时跳过</span>{% endif %}
+          <span class="t-footnote t-secondary"> · {{ c.config_summary }}</span>
+        </label>
+      </div>
+      {% endfor %}
+      <span class="field-hint">可多选，任务触发时会按勾选的渠道逐个发送。<a href="/admin/channels">管理通知渠道</a></span>
+    {% else %}
+      <p class="t-subhead t-secondary mb-3">还没有通知渠道，请先创建至少一个。</p>
+      <a class="btn btn--tinted btn--compact" href="/admin/channels/new">新建通知渠道</a>
+    {% endif %}
+  </section>
+
+  <div class="card-actions mt-4">
+    <button class="btn btn--prominent btn--compact" type="submit">{{ '创建任务' if mode == 'new' else '保存任务' }}</button>
+    <a class="btn btn--plain btn--compact" href="/admin/tasks">取消</a>
+  </div>
+</form>
+
+<template id="condition-row-template">
+  <div class="condition-row" data-condition-row>
+    <div class="field-group">
+      <label class="field-label">匹配方式</label>
+      <select class="field" name="cond_type" data-cond-type>
+        {% for key, label in condition_types.items() %}
+        <option value="{{ key }}">{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="field-group cond-path-group">
+      <label class="field-label">JSON 字段路径</label>
+      <input class="field field--mono" name="cond_path" type="text" value=""
+             placeholder="如 event 或 data.result" spellcheck="false" autocomplete="off">
+    </div>
+    <div class="field-group">
+      <label class="field-label">匹配内容</label>
+      <input class="field" name="cond_value" type="text" value="" placeholder="如 每日委托奖励" autocomplete="off">
+    </div>
+    <div class="field-group">
+      <button class="btn btn--plain btn--compact" type="button" data-remove-condition>移除</button>
+    </div>
+  </div>
+</template>
+{% endblock %}

@@ -91,12 +91,13 @@
 
   <div class="card-actions">
     <a class="btn btn--tinted btn--compact" href="/admin/titles/{{ t.id }}/edit">编辑</a>
+    <a class="btn btn--plain btn--compact" href="/admin/tasks?source={{ t.title|urlencode }}">定时任务{% if t.task_count %} ({{ t.task_count }}){% endif %}</a>
     <form method="post" action="/admin/titles/{{ t.id }}/toggle" class="inline-form">
       <input type="hidden" name="csrf_token" value="{{ session.csrf }}">
       <button class="btn btn--plain btn--compact" type="submit">{{ '停用' if t.enabled else '启用' }}</button>
     </form>
     <form method="post" action="/admin/titles/{{ t.id }}/delete" class="inline-form"
-          data-confirm="删除会话「{{ t.title }}」后，该 URL 将立即失效（已收到的消息保留）。确定删除？">
+          data-confirm="删除会话「{{ t.title }}」后，该 URL 将立即失效，关联定时任务一并删除（已收到的消息保留）。确定删除？">
       <input type="hidden" name="csrf_token" value="{{ session.csrf }}">
       <button class="btn btn--destructive btn--compact" type="submit">删除</button>
     </form>

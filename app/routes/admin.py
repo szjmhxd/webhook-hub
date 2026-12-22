@@ -701,6 +701,15 @@ async def titles_page(request: Request, notice: str = "", error: str = ""):
     base_url = _base_url(request)
     now = now_tz()
     titles = [_enrich_title(row, base_url, now, settings.retention_days) for row in rows]
+    task_counts: dict[str, int] = {}
+    if hasattr(store, "list_tasks"):
+        try:
+            for task in store.list_tasks():
+                task_counts[task.get("title") or ""] = task_counts.get(task.get("title") or "", 0) + 1
+        except Exception as exc:  # noqa: BLE001
+            log.warning("读取会话定时任务数量失败: %s", exc)
+    for t in titles:
+        t["task_count"] = task_counts.get(t["title"], 0)
     return templates.TemplateResponse(
         request,
         "titles.html",

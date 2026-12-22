@@ -6,3 +6,5 @@ pymysql==1.1.1
 dbutils==3.1.0
 itsdangerous==2.2.0
 tzdata>=2025.1
+croniter==6.0.0
+websockets==13.1

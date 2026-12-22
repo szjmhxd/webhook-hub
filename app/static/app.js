@@ -204,6 +204,78 @@
     });
   }
 
+  /* 定时任务：查询范围切换显示对应输入项 */
+  function syncScopeSections() {
+    var checked = document.querySelector('input[name="scope_type"]:checked');
+    if (!checked) return;
+    var todayBox = document.getElementById("scope-today-section");
+    var recentBox = document.getElementById("scope-recent-section");
+    if (todayBox) todayBox.classList.toggle("hidden", checked.value !== "today");
+    if (recentBox) recentBox.classList.toggle("hidden", checked.value !== "recent");
+  }
+  document.querySelectorAll('input[name="scope_type"]').forEach(function (input) {
+    input.addEventListener("change", syncScopeSections);
+  });
+  syncScopeSections();
+
+  /* 定时任务：条件行显示/隐藏字段路径，支持添加/移除 */
+  function syncConditionRow(row) {
+    var typeSelect = row.querySelector("[data-cond-type]");
+    var pathGroup = row.querySelector(".cond-path-group");
+    if (!typeSelect || !pathGroup) return;
+    pathGroup.classList.toggle("hidden", typeSelect.value === "keyword");
+  }
+  function bindConditionRow(row) {
+    var typeSelect = row.querySelector("[data-cond-type]");
+    if (typeSelect) {
+      typeSelect.addEventListener("change", function () { syncConditionRow(row); });
+    }
+    var removeBtn = row.querySelector("[data-remove-condition]");
+    if (removeBtn) {
+      removeBtn.addEventListener("click", function () {
+        var rows = document.querySelectorAll("[data-condition-row]");
+        if (rows.length <= 1) {
+          row.querySelectorAll("input").forEach(function (input) { input.value = ""; });
+          if (typeSelect) typeSelect.value = "keyword";
+          syncConditionRow(row);
+          return;
+        }
+        row.remove();
+      });
+    }
+    syncConditionRow(row);
+  }
+  document.querySelectorAll("[data-condition-row]").forEach(bindConditionRow);
+  var addConditionBtn = document.getElementById("btn-add-condition");
+  if (addConditionBtn) {
+    addConditionBtn.addEventListener("click", function () {
+      var template = document.getElementById("condition-row-template");
+      var container = document.getElementById("condition-rows");
+      if (!template || !container) return;
+      var fragment = template.content.cloneNode(true);
+      var row = fragment.querySelector("[data-condition-row]");
+      container.appendChild(fragment);
+      bindConditionRow(row);
+      var valueInput = row.querySelector('input[name="cond_value"]');
+      if (valueInput) valueInput.focus();
+    });
+  }
+
+  /* 通知渠道表单：按渠道类型显示对应配置区 */
+  function syncChannelSections() {
+    var select = document.querySelector("[data-channel-type]");
+    if (!select) return;
+    var type = select.value;
+    document.querySelectorAll("[data-channel-section]").forEach(function (section) {
+      section.classList.toggle("hidden", section.dataset.channelSection !== type);
+    });
+  }
+  var channelTypeSelect = document.querySelector("[data-channel-type]");
+  if (channelTypeSelect) {
+    channelTypeSelect.addEventListener("change", syncChannelSections);
+    syncChannelSections();
+  }
+
   /* 消息列表：自动定时刷新（频率可调，偏好存 localStorage；编辑筛选时不打断） */
   var autoRefresh = document.getElementById("auto-refresh");
   var intervalSelect = document.getElementById("refresh-interval");

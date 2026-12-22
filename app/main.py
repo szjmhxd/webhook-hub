@@ -70,15 +70,21 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         cleanup_task = None
         if hasattr(db, "cleanup_expired"):
             cleanup_task = asyncio.create_task(_cleanup_loop(db, settings))
+        scheduler_task = None
+        if all(hasattr(db, attr) for attr in ("list_tasks", "get_channel", "list_messages_full", "record_task_run")):
+            from .task_engine import scheduler_loop
+
+            scheduler_task = asyncio.create_task(scheduler_loop(db, settings))
         try:
             yield
         finally:
-            if cleanup_task is not None:
-                cleanup_task.cancel()
-                try:
-                    await cleanup_task
-                except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                    pass
+            for task in (cleanup_task, scheduler_task):
+                if task is not None:
+                    task.cancel()
+                    try:
+                        await task
+                    except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                        pass
             db.close()
 
     app = FastAPI(
@@ -94,11 +100,13 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     # 路由
     from .routes.admin import router as admin_router
     from .routes.api import router as api_router
+    from .routes.automation import router as automation_router
     from .routes.hook import router as hook_router
 
     app.include_router(hook_router)
     app.include_router(api_router)
     app.include_router(admin_router)
+    app.include_router(automation_router)
 
     # 静态文件
     from pathlib import Path

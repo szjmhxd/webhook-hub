@@ -1,0 +1,165 @@
+{% extends "admin_base.html" %}
+{% block title %}{{ '新建通知渠道' if mode == 'new' else '编辑通知渠道' }} · Webhook Hub{% endblock %}
+{% block page_title %}{{ '新建通知渠道' if mode == 'new' else '编辑通知渠道' }}{% endblock %}
+
+{% block toolbar_actions %}
+  <a class="btn btn--plain btn--compact" href="/admin/channels">‹ 返回通知渠道</a>
+{% endblock %}
+
+{% block content %}
+{% if errors %}
+<div class="notice notice--error" role="alert">
+  <div>
+    {% for e in errors %}<div>{{ e }}</div>{% endfor %}
+  </div>
+</div>
+{% endif %}
+
+<form method="post" action="{{ form_action }}" novalidate>
+  <input type="hidden" name="csrf_token" value="{{ session.csrf }}">
+
+  <p class="list-section-header">基本信息</p>
+  <section class="card">
+    <div class="field-group">
+      <label class="field-label" for="f-name">渠道名称</label>
+      <input class="field" id="f-name" name="name" type="text" required maxlength="64"
+             value="{{ values.name }}" placeholder="如：老板邮箱 / 微信推送" autocomplete="off">
+      <span class="field-hint">多个定时任务可以复用同一个渠道，也可以建多个同类型、不同目标的渠道。</span>
+    </div>
+    <div class="field-group">
+      <label class="field-label" for="f-type">渠道类型</label>
+      <select class="field" id="f-type" name="type" data-channel-type>
+        {% for key, label in channel_types.items() %}
+        <option value="{{ key }}" {% if values.type == key %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="switch-row">
+      <div>
+        <div class="field-label" id="lbl-channel-enabled">启用该渠道</div>
+        <div class="field-hint">停用后，使用该渠道的任务会跳过它。</div>
+      </div>
+      <input class="switch" type="checkbox" name="enabled" value="1" aria-labelledby="lbl-channel-enabled" {% if values.enabled %}checked{% endif %}>
+    </div>
+  </section>
+
+  <p class="list-section-header">渠道配置</p>
+
+  <section class="card channel-section" data-channel-section="webhook">
+    <h2 class="t-headline mb-3">Webhook</h2>
+    <div class="field-group">
+      <label class="field-label" for="f-wh-url">目标 URL</label>
+      <input class="field field--mono" id="f-wh-url" name="wh_url" type="url" value="{{ values.wh_url }}"
+             placeholder="https://example.com/notify" autocomplete="off" spellcheck="false">
+    </div>
+    <div class="filter-grid">
+      <div class="field-group">
+        <label class="field-label" for="f-wh-method">请求方法</label>
+        <select class="field" id="f-wh-method" name="wh_method">
+          <option value="POST" {% if values.wh_method == 'POST' %}selected{% endif %}>POST（JSON）</option>
+          <option value="GET" {% if values.wh_method == 'GET' %}selected{% endif %}>GET（title/content 查询参数）</option>
+        </select>
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="f-wh-content-type">Content-Type</label>
+        <input class="field field--mono" id="f-wh-content-type" name="wh_content_type" type="text"
+               value="{{ values.wh_content_type or 'application/json' }}" placeholder="application/json">
+      </div>
+    </div>
+    <div class="field-group">
+      <label class="field-label" for="f-wh-headers">附加请求头（每行 Key: Value）</label>
+      <textarea class="field field--mono" id="f-wh-headers" name="wh_headers" rows="2" spellcheck="false"
+                placeholder="Authorization: Bearer xxx">{{ values.wh_headers }}</textarea>
+    </div>
+    <div class="field-group">
+      <label class="field-label" for="f-wh-body-template">自定义请求体模板（可选，仅 POST）</label>
+      <textarea class="field field--mono" id="f-wh-body-template" name="wh_body_template" rows="2" spellcheck="false"
+                placeholder='留空则发送完整 JSON；可用占位符 {title}、{content}、{json}'>{{ values.wh_body_template }}</textarea>
+      <span class="field-hint">留空时发送结构化 JSON（含 task、result、message、matches）；填写模板则按模板渲染。</span>
+    </div>
+  </section>
+
+  <section class="card channel-section" data-channel-section="websocket">
+    <h2 class="t-headline mb-3">WebSocket</h2>
+    <div class="field-group">
+      <label class="field-label" for="f-ws-url">WebSocket 地址</label>
+      <input class="field field--mono" id="f-ws-url" name="ws_url" type="text" value="{{ values.ws_url }}"
+             placeholder="ws://192.168.10.77:8080/notify" autocomplete="off" spellcheck="false">
+      <span class="field-hint">触发时连接该地址并发送一条 JSON 文本消息，发送完成后断开。</span>
+    </div>
+    <div class="field-group">
+      <label class="field-label" for="f-ws-headers">附加请求头（每行 Key: Value）</label>
+      <textarea class="field field--mono" id="f-ws-headers" name="ws_headers" rows="2" spellcheck="false"
+                placeholder="Authorization: Bearer xxx">{{ values.ws_headers }}</textarea>
+    </div>
+  </section>
+
+  <section class="card channel-section" data-channel-section="email">
+    <h2 class="t-headline mb-3">邮箱</h2>
+    <div class="field-group">
+      <label class="field-label" for="f-email-to">收件人</label>
+      <input class="field" id="f-email-to" name="email_to" type="text" value="{{ values.email_to }}"
+             placeholder="1554764876@qq.com，多个用英文逗号分隔" autocomplete="off">
+    </div>
+    <div class="field-group">
+      <label class="field-label" for="f-email-prefix">主题前缀（可选）</label>
+      <input class="field" id="f-email-prefix" name="email_subject_prefix" type="text"
+             value="{{ values.email_subject_prefix }}" placeholder="如：[提醒] ">
+    </div>
+    <span class="field-hint">
+      SMTP 服务器与账号在服务容器环境变量中配置（SMTP_HOST / SMTP_PORT / SMTP_USER / SMTP_PASS / SMTP_FROM_NAME，也兼容 XXXTUI_* 旧变量），不保存在渠道里。
+    </span>
+  </section>
+
+  <section class="card channel-section" data-channel-section="pushplus">
+    <h2 class="t-headline mb-3">PushPlus</h2>
+    <div class="field-group">
+      <label class="field-label" for="f-pp-token">Token</label>
+      <input class="field field--mono" id="f-pp-token" name="pp_token" type="password" value="{{ values.pp_token }}"
+             placeholder="{% if existing_pp_token %}当前：{{ existing_pp_token }}（留空不修改）{% else %}PushPlus 微信推送 token{% endif %}"
+             autocomplete="new-password" spellcheck="false">
+    </div>
+    <div class="filter-grid">
+      <div class="field-group">
+        <label class="field-label" for="f-pp-topic">群组编码（可选）</label>
+        <input class="field" id="f-pp-topic" name="pp_topic" type="text" value="{{ values.pp_topic }}" placeholder="topic">
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="f-pp-template">内容模板</label>
+        <select class="field" id="f-pp-template" name="pp_template">
+          <option value="txt" {% if values.pp_template == 'txt' %}selected{% endif %}>txt</option>
+          <option value="html" {% if values.pp_template == 'html' %}selected{% endif %}>html</option>
+          <option value="markdown" {% if values.pp_template == 'markdown' %}selected{% endif %}>markdown</option>
+        </select>
+      </div>
+    </div>
+  </section>
+
+  <section class="card channel-section" data-channel-section="xxtui">
+    <h2 class="t-headline mb-3">XXTUI（虾推啥）</h2>
+    <div class="field-group">
+      <label class="field-label" for="f-xt-token">Token</label>
+      <input class="field field--mono" id="f-xt-token" name="xt_token" type="password" value="{{ values.xt_token }}"
+             placeholder="{% if existing_xt_token %}当前：{{ existing_xt_token }}（留空不修改）{% else %}虾推啥 token{% endif %}"
+             autocomplete="new-password" spellcheck="false">
+    </div>
+    <div class="filter-grid">
+      <div class="field-group">
+        <label class="field-label" for="f-xt-api-base">API 地址</label>
+        <input class="field field--mono" id="f-xt-api-base" name="xt_api_base" type="text"
+               value="{{ values.xt_api_base or 'https://wx.xtuis.cn' }}" placeholder="https://wx.xtuis.cn">
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="f-xt-channel">推送通道（可选）</label>
+        <input class="field" id="f-xt-channel" name="xt_channel" type="text" value="{{ values.xt_channel }}" placeholder="如 wx / qq">
+      </div>
+    </div>
+    <span class="field-hint">按 GET <span class="mono">{api_base}/{token}.send?text=标题&amp;desp=正文&amp;channel=通道</span> 调用。</span>
+  </section>
+
+  <div class="card-actions mt-4">
+    <button class="btn btn--prominent btn--compact" type="submit">{{ '创建渠道' if mode == 'new' else '保存渠道' }}</button>
+    <a class="btn btn--plain btn--compact" href="/admin/channels">取消</a>
+  </div>
+</form>
+{% endblock %}

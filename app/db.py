@@ -100,6 +100,42 @@ def _normalize_title(row: dict[str, Any] | None) -> dict[str, Any] | None:
     return item
 
 
+def _normalize_channel(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    item = dict(row)
+    item["enabled"] = bool(item.get("enabled"))
+    config = _parse_json_field(item.get("config"))
+    item["config"] = config if isinstance(config, dict) else {}
+    return item
+
+
+def _normalize_task(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    item = dict(row)
+    item["enabled"] = bool(item.get("enabled"))
+    conditions = _parse_json_field(item.get("conditions"))
+    item["conditions"] = [c for c in conditions if isinstance(c, dict)] if isinstance(conditions, list) else []
+    channel_ids = _parse_json_field(item.get("channel_ids"))
+    if isinstance(channel_ids, list):
+        parsed_ids = []
+        for cid in channel_ids:
+            try:
+                parsed_ids.append(int(cid))
+            except (TypeError, ValueError):
+                continue
+        item["channel_ids"] = parsed_ids
+    else:
+        item["channel_ids"] = []
+    item["condition_logic"] = item.get("condition_logic") or "all"
+    item["notify_when"] = item.get("notify_when") or "matched"
+    item["scope_type"] = item.get("scope_type") or "today"
+    item["day_start_hour"] = int(item.get("day_start_hour") if item.get("day_start_hour") is not None else 4)
+    item["scope_hours"] = int(item.get("scope_hours") if item.get("scope_hours") is not None else 24)
+    return item
+
+
 class Store:
     """所有 MySQL 读写集中在这里，便于测试时用假实现替换。"""
 
@@ -310,7 +346,175 @@ class Store:
     def delete_title(self, title_id: int) -> None:
         with self._conn() as conn:
             with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM session_tasks WHERE title = (SELECT title FROM titles WHERE id = %s)",
+                    (title_id,),
+                )
                 cur.execute("DELETE FROM titles WHERE id = %s", (title_id,))
+
+    # ---------- 通知渠道（notify_channels） ----------
+    def list_channels(self) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT * FROM notify_channels ORDER BY id ASC")
+                return [_normalize_channel(r) for r in cur.fetchall()]  # type: ignore[misc]
+
+    def get_channel(self, channel_id: int) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT * FROM notify_channels WHERE id = %s", (channel_id,))
+                return _normalize_channel(cur.fetchone())
+
+    def create_channel(self, data: dict[str, Any]) -> int:
+        now = now_naive()
+        config = data.get("config") or {}
+        with self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO notify_channels (name, type, config, enabled, created_at, updated_at)
+                    VALUES (%s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        data["name"],
+                        data["type"],
+                        json.dumps(config, ensure_ascii=False),
+                        int(bool(data.get("enabled", True))),
+                        now,
+                        now,
+                    ),
+                )
+                return int(cur.lastrowid)
+
+    def update_channel(self, channel_id: int, data: dict[str, Any]) -> None:
+        now = now_naive()
+        config = data.get("config") or {}
+        with self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE notify_channels SET
+                      name = %s, type = %s, config = %s, enabled = %s, updated_at = %s
+                    WHERE id = %s
+                    """,
+                    (
+                        data["name"],
+                        data["type"],
+                        json.dumps(config, ensure_ascii=False),
+                        int(bool(data.get("enabled", True))),
+                        now,
+                        channel_id,
+                    ),
+                )
+
+    def delete_channel(self, channel_id: int) -> None:
+        with self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM notify_channels WHERE id = %s", (channel_id,))
+
+    # ---------- 会话定时任务（session_tasks） ----------
+    def list_tasks(self, title: str | None = None, enabled_only: bool = False) -> list[dict[str, Any]]:
+        where: list[str] = []
+        params: list[Any] = []
+        if title:
+            where.append("title = %s")
+            params.append(title)
+        if enabled_only:
+            where.append("enabled = 1")
+        clause = ("WHERE " + " AND ".join(where)) if where else ""
+        with self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(f"SELECT * FROM session_tasks {clause} ORDER BY id ASC", params)
+                return [_normalize_task(r) for r in cur.fetchall()]  # type: ignore[misc]
+
+    def get_task(self, task_id: int) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT * FROM session_tasks WHERE id = %s", (task_id,))
+                return _normalize_task(cur.fetchone())
+
+    def create_task(self, data: dict[str, Any]) -> int:
+        now = now_naive()
+        with self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO session_tasks
+                      (title, name, enabled, cron_expr, scope_type, day_start_hour, scope_hours,
+                       condition_logic, conditions, notify_when, channel_ids, created_at, updated_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        data["title"],
+                        data["name"],
+                        int(bool(data.get("enabled", True))),
+                        data.get("cron_expr") or "",
+                        data.get("scope_type") or "today",
+                        int(data.get("day_start_hour") if data.get("day_start_hour") is not None else 4),
+                        int(data.get("scope_hours") or 24),
+                        data.get("condition_logic") or "all",
+                        json.dumps(data.get("conditions") or [], ensure_ascii=False),
+                        data.get("notify_when") or "matched",
+                        json.dumps(data.get("channel_ids") or [], ensure_ascii=False),
+                        now,
+                        now,
+                    ),
+                )
+                return int(cur.lastrowid)
+
+    def update_task(self, task_id: int, data: dict[str, Any]) -> None:
+        now = now_naive()
+        with self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE session_tasks SET
+                      title = %s, name = %s, enabled = %s, cron_expr = %s,
+                      scope_type = %s, day_start_hour = %s, scope_hours = %s,
+                      condition_logic = %s, conditions = %s, notify_when = %s,
+                      channel_ids = %s, updated_at = %s
+                    WHERE id = %s
+                    """,
+                    (
+                        data["title"],
+                        data["name"],
+                        int(bool(data.get("enabled", True))),
+                        data.get("cron_expr") or "",
+                        data.get("scope_type") or "today",
+                        int(data.get("day_start_hour") if data.get("day_start_hour") is not None else 4),
+                        int(data.get("scope_hours") or 24),
+                        data.get("condition_logic") or "all",
+                        json.dumps(data.get("conditions") or [], ensure_ascii=False),
+                        data.get("notify_when") or "matched",
+                        json.dumps(data.get("channel_ids") or [], ensure_ascii=False),
+                        now,
+                        task_id,
+                    ),
+                )
+
+    def delete_task(self, task_id: int) -> None:
+        with self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM session_tasks WHERE id = %s", (task_id,))
+
+    def record_task_run(
+        self,
+        task_id: int,
+        *,
+        ran_at: datetime,
+        status: str,
+        message: str,
+    ) -> None:
+        with self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE session_tasks
+                    SET last_run_at = %s, last_status = %s, last_message = %s
+                    WHERE id = %s
+                    """,
+                    (ran_at, status[:16], (message or "")[:4000], task_id),
+                )
 
     # ---------- 消息（messages） ----------
     def insert_message(

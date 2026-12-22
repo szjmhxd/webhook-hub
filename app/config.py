@@ -60,9 +60,22 @@ class Settings:
     retention_days: int = 30
     cleanup_interval_seconds: int = 3600
 
+    # 定时任务调度
+    task_poll_interval_seconds: int = 15
+
+    # 邮件通知 SMTP（也兼容旧青龙脚本的 XXXTUI_* 变量名）
+    smtp_host: str = ""
+    smtp_port: int = 465
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_from_name: str = "Webhook Hub"
+
     @classmethod
     def from_env(cls) -> "Settings":
         max_body_mb = _env_int("MAX_BODY_MB", 2, minimum=1, maximum=5)
+        smtp_user = (os.environ.get("SMTP_USER") or os.environ.get("XXXTUI_MAIL_USER") or "").strip()
+        smtp_from = (os.environ.get("SMTP_FROM") or smtp_user).strip()
         return cls(
             app_port=_env_int("APP_PORT", 8787, minimum=1, maximum=65535),
             log_level=(os.environ.get("LOG_LEVEL") or "INFO").strip().upper(),
@@ -81,6 +94,13 @@ class Settings:
             trust_proxy_headers=_env_bool("TRUST_PROXY_HEADERS", True),
             retention_days=_env_int("RETENTION_DAYS", 30, minimum=1, maximum=3650),
             cleanup_interval_seconds=_env_int("CLEANUP_INTERVAL_SECONDS", 3600, minimum=60, maximum=86400),
+            task_poll_interval_seconds=_env_int("TASK_POLL_INTERVAL_SECONDS", 15, minimum=5, maximum=300),
+            smtp_host=(os.environ.get("SMTP_HOST") or os.environ.get("XXXTUI_SMTP_SERVER") or "").strip(),
+            smtp_port=_env_int("SMTP_PORT", _env_int("XXXTUI_SMTP_PORT", 465, minimum=1, maximum=65535), minimum=1, maximum=65535),
+            smtp_user=smtp_user,
+            smtp_password=os.environ.get("SMTP_PASS") or os.environ.get("XXXTUI_MAIL_PASS") or "",
+            smtp_from=smtp_from,
+            smtp_from_name=(os.environ.get("SMTP_FROM_NAME") or os.environ.get("XXXTUI_MAIL_FROMNAME") or "Webhook Hub").strip(),
         )
 
     def validate(self) -> None:

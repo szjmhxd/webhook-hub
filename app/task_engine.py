@@ -1,0 +1,598 @@
+"""会话定时任务：cron 调度、消息条件判断与多渠道通知。"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import smtplib
+import ssl
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta
+from email.header import Header
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from typing import Any
+
+from .message_view import clean_summary, extract_key_fields
+from .timeutil import now_naive
+
+log = logging.getLogger("webhook_hub.tasks")
+
+CHANNEL_TYPES = {
+    "webhook": "Webhook",
+    "websocket": "WebSocket",
+    "email": "邮箱",
+    "pushplus": "PushPlus",
+    "xxtui": "XXTUI（虾推啥）",
+}
+CONDITION_TYPES = {
+    "keyword": "内容包含",
+    "field_equals": "JSON 字段等于",
+    "field_contains": "JSON 字段包含",
+}
+SCOPE_TYPES = {
+    "today": "今日业务日界起",
+    "recent": "最近 N 小时",
+    "all": "全部历史",
+}
+NOTIFY_WHEN = {
+    "matched": "符合条件时通知",
+    "unmatched": "不符合条件时通知",
+}
+TASK_STATUS_LABELS = {
+    "notified": "已通知",
+    "skipped": "无需通知",
+    "partial": "部分通知",
+    "failed": "通知失败",
+}
+
+_UNICODE_ESCAPE_RE = re.compile(r"\\u([0-9a-fA-F]{4})")
+
+
+def decode_unicode_escapes(text: str | None) -> str:
+    """把 JSON 里的 \\uXXXX 转义还原成字符，兼容 BetterGI 等发送端中文转义。"""
+    if not text or "\\u" not in text:
+        return text or ""
+    return _UNICODE_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), text)
+
+
+def split_cron_lines(raw: str | None) -> list[str]:
+    if not raw:
+        return []
+    return [line.strip() for line in raw.replace("\r", "\n").split("\n") if line.strip()]
+
+
+def validate_cron_expr(raw: str | None) -> tuple[bool, list[str]]:
+    from croniter import croniter
+
+    lines = split_cron_lines(raw)
+    if not lines:
+        return False, ["请至少填写一条 cron 表达式。"]
+    errors: list[str] = []
+    for idx, line in enumerate(lines, start=1):
+        if not croniter.is_valid(line):
+            errors.append(f"第 {idx} 条 cron 表达式无效：{line}（标准 5 段格式，例如 0 11 * * *）")
+    return (not errors), errors
+
+
+def describe_conditions(task: dict[str, Any]) -> str:
+    conditions = task.get("conditions") or []
+    logic = task.get("condition_logic") or "all"
+    if not conditions:
+        cond_text = "任意消息"
+    else:
+        joiner = " 且 " if logic == "all" else " 或 "
+        parts = []
+        for cond in conditions:
+            ctype = cond.get("type") or "keyword"
+            value = str(cond.get("value") or "")
+            if ctype == "keyword":
+                parts.append(f"内容包含「{value}」")
+            elif ctype == "field_equals":
+                parts.append(f"字段 {cond.get('path') or '?'} 等于「{value}」")
+            elif ctype == "field_contains":
+                parts.append(f"字段 {cond.get('path') or '?'} 包含「{value}」")
+        cond_text = joiner.join(parts) or "任意消息"
+    when = "符合条件时通知" if (task.get("notify_when") or "matched") == "matched" else "不符合条件时通知"
+    return f"{cond_text} · {when}"
+
+
+def describe_scope(task: dict[str, Any]) -> str:
+    scope = task.get("scope_type") or "today"
+    if scope == "today":
+        return f"今日 {int(task.get('day_start_hour') if task.get('day_start_hour') is not None else 4):02d}:00 起"
+    if scope == "recent":
+        return f"最近 {int(task.get('scope_hours') or 24)} 小时"
+    return "全部历史"
+
+
+def compute_window(task: dict[str, Any], now: datetime) -> tuple[datetime | None, datetime]:
+    scope = task.get("scope_type") or "today"
+    if scope == "today":
+        hour = int(task.get("day_start_hour") if task.get("day_start_hour") is not None else 4)
+        hour = max(0, min(23, hour))
+        start = now.replace(hour=hour, minute=0, second=0, microsecond=0)
+        if start > now:
+            start -= timedelta(days=1)
+        return start, now
+    if scope == "recent":
+        hours = max(1, int(task.get("scope_hours") or 24))
+        return now - timedelta(hours=hours), now
+    return None, now
+
+
+def _parse_json_body(row: dict[str, Any]) -> Any:
+    for key in ("body", "text_content"):
+        raw = row.get(key)
+        if not raw:
+            continue
+        try:
+            return json.loads(raw)
+        except (ValueError, TypeError):
+            continue
+    return None
+
+
+def _extract_field(obj: Any, path: str) -> Any:
+    current = obj
+    for seg in (path or "").split("."):
+        if not seg:
+            return None
+        if isinstance(current, dict):
+            if seg not in current:
+                return None
+            current = current[seg]
+        elif isinstance(current, list):
+            try:
+                current = current[int(seg)]
+            except (ValueError, IndexError):
+                return None
+        else:
+            return None
+    return current
+
+
+def _value_to_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False)
+    return str(value)
+
+
+def _message_text(row: dict[str, Any]) -> str:
+    raw = "\n".join([row.get("text_content") or "", row.get("body") or ""])
+    return raw + "\n" + decode_unicode_escapes(raw)
+
+
+def _condition_matches(cond: dict[str, Any], row: dict[str, Any], json_obj: Any) -> bool:
+    ctype = cond.get("type") or "keyword"
+    expected = str(cond.get("value") or "")
+    if ctype == "keyword":
+        if not expected:
+            return True
+        return expected.casefold() in _message_text(row).casefold()
+    if ctype in ("field_equals", "field_contains"):
+        path = str(cond.get("path") or "").strip()
+        if not path:
+            return False
+        actual = _value_to_text(_extract_field(json_obj, path))
+        if ctype == "field_equals":
+            return actual == expected
+        return expected.casefold() in actual.casefold()
+    return False
+
+
+def evaluate_task(task: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """按任务条件判断消息；返回匹配结果与是否需要通知。"""
+    conditions = task.get("conditions") or []
+    logic = task.get("condition_logic") or "all"
+    matched_rows: list[dict[str, Any]] = []
+    for row in rows:
+        if not conditions:
+            matched_rows.append(row)
+            continue
+        json_obj = _parse_json_body(row)
+        results = [_condition_matches(cond, row, json_obj) for cond in conditions]
+        ok = all(results) if logic == "all" else any(results)
+        if ok:
+            matched_rows.append(row)
+    matched = bool(matched_rows)
+    notify_when = task.get("notify_when") or "matched"
+    should_notify = matched if notify_when == "matched" else not matched
+    return {"matched": matched, "matched_rows": matched_rows, "should_notify": should_notify}
+
+
+def build_notification(
+    task: dict[str, Any],
+    session_name: str,
+    window_start: datetime | None,
+    window_end: datetime,
+    evaluation: dict[str, Any],
+    display_fields: list[str] | None = None,
+) -> dict[str, Any]:
+    matched_rows = evaluation.get("matched_rows") or []
+    matched = bool(evaluation.get("matched"))
+    title = task.get("title") or ""
+    task_name = task.get("name") or "定时任务"
+    subject = f"[{session_name}] {task_name}"
+    start_text = window_start.strftime("%Y-%m-%d %H:%M:%S") if window_start else "最早"
+    end_text = window_end.strftime("%Y-%m-%d %H:%M:%S")
+    result_line = (
+        f"找到 {len(matched_rows)} 条符合条件的消息"
+        if matched
+        else "未找到符合条件的消息"
+    )
+    lines = [
+        f"会话：{session_name}（{title}）",
+        f"任务：{task_name}",
+        f"时间范围：{start_text} ~ {end_text}",
+        f"判断结果：{result_line}",
+        f"通知规则：{describe_conditions(task)}",
+    ]
+    matches_payload = []
+    for idx, row in enumerate(matched_rows[:10], start=1):
+        received = row.get("received_at")
+        received_text = received.strftime("%Y-%m-%d %H:%M:%S") if isinstance(received, datetime) else str(received or "")
+        summary = clean_summary((row.get("body") or row.get("text_content") or "")[:500])[:300]
+        key_fields = extract_key_fields(row.get("body"), display_fields or [], max_len=160)
+        kf_text = " ".join(f"{f['label']}={f['value']}" for f in key_fields[:6])
+        line = f"#{idx} {received_text}"
+        if kf_text:
+            line += f" | {kf_text}"
+        if summary:
+            line += f"\n   {summary}"
+        lines.append(line)
+        matches_payload.append(
+            {
+                "id": row.get("id"),
+                "received_at": received_text,
+                "summary": summary,
+                "key_fields": key_fields,
+            }
+        )
+    if len(matched_rows) > 10:
+        lines.append(f"…另有 {len(matched_rows) - 10} 条匹配消息未展示")
+    body = "\n".join(lines)
+    payload = {
+        "event": "webhook_hub.task",
+        "task": {
+            "id": task.get("id"),
+            "name": task_name,
+            "session": title,
+            "session_name": session_name,
+        },
+        "result": {
+            "matched": matched,
+            "notify_when": task.get("notify_when") or "matched",
+            "match_count": len(matched_rows),
+            "window_start": window_start.strftime("%Y-%m-%d %H:%M:%S") if window_start else None,
+            "window_end": end_text,
+        },
+        "title": subject,
+        "message": body,
+        "matches": matches_payload,
+    }
+    return {"subject": subject, "body": body, "payload": payload}
+
+
+# ---------- 通知渠道 ----------
+def parse_header_lines(raw: str | None) -> dict[str, str]:
+    headers: dict[str, str] = {}
+    for line in (raw or "").replace("\r", "\n").split("\n"):
+        line = line.strip()
+        if not line or ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        if key.strip():
+            headers[key.strip()] = value.strip()
+    return headers
+
+
+def _http_read(req: urllib.request.Request, timeout: int = 12) -> tuple[int, str]:
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:300]
+        raise RuntimeError(f"HTTP {exc.code}: {detail}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"连接失败：{exc.reason}") from exc
+
+
+def _post_json(url: str, payload: dict[str, Any], headers: dict[str, str] | None = None) -> dict[str, Any]:
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req_headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    req_headers.update(headers or {})
+    req = urllib.request.Request(url, data=data, headers=req_headers, method="POST")
+    _status, text = _http_read(req)
+    try:
+        return json.loads(text) if text.strip() else {}
+    except json.JSONDecodeError:
+        return {"raw": text}
+
+
+def send_webhook(config: dict[str, Any], subject: str, body: str, payload: dict[str, Any]) -> str:
+    url = str(config.get("url") or "").strip()
+    if not url:
+        raise RuntimeError("Webhook URL 未配置")
+    method = str(config.get("method") or "POST").upper()
+    headers = parse_header_lines(config.get("headers"))
+    if method == "GET":
+        if "{title}" in url or "{content}" in url:
+            url = url.replace("{title}", urllib.parse.quote(subject)).replace(
+                "{content}", urllib.parse.quote(body)
+            )
+        else:
+            query = urllib.parse.urlencode({"title": subject, "content": body})
+            url += ("&" if "?" in url else "?") + query
+        req = urllib.request.Request(url, headers=headers, method="GET")
+    else:
+        template = str(config.get("body_template") or "")
+        if template:
+            rendered = (
+                template.replace("{title}", subject)
+                .replace("{content}", body)
+                .replace("{json}", json.dumps(payload, ensure_ascii=False))
+            )
+            data = rendered.encode("utf-8")
+            headers.setdefault("Content-Type", str(config.get("content_type") or "application/json"))
+        else:
+            data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            headers.setdefault("Content-Type", "application/json")
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    status, text = _http_read(req)
+    if status >= 400:
+        raise RuntimeError(f"HTTP {status}: {text[:200]}")
+    return "ok"
+
+
+def send_websocket(config: dict[str, Any], subject: str, body: str, payload: dict[str, Any]) -> str:
+    url = str(config.get("url") or "").strip()
+    if not url:
+        raise RuntimeError("WebSocket URL 未配置")
+    try:
+        from websockets.sync.client import connect
+    except ImportError as exc:  # pragma: no cover
+        raise RuntimeError("未安装 websockets 依赖") from exc
+    headers = parse_header_lines(config.get("headers"))
+    try:
+        with connect(url, additional_headers=headers or None, open_timeout=10, close_timeout=5) as ws:
+            ws.send(json.dumps(payload, ensure_ascii=False))
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(f"WebSocket 发送失败：{exc}") from exc
+    return "ok"
+
+
+def send_email(settings, config: dict[str, Any], subject: str, body: str) -> str:
+    recipients = [x.strip() for x in re.split(r"[,;\n]+", str(config.get("to") or "")) if x.strip()]
+    if not recipients:
+        raise RuntimeError("收件人未配置")
+    if not settings.smtp_host or not settings.smtp_user or not settings.smtp_password:
+        raise RuntimeError("服务未配置 SMTP_HOST / SMTP_USER / SMTP_PASS")
+    prefix = str(config.get("subject_prefix") or "").strip()
+    full_subject = f"{prefix}{subject}" if prefix else subject
+    msg = MIMEMultipart()
+    sender = settings.smtp_from or settings.smtp_user
+    msg["From"] = f"{settings.smtp_from_name} <{sender}>"
+    msg["To"] = ", ".join(recipients)
+    msg["Subject"] = Header(full_subject, "utf-8")
+    msg.attach(MIMEText(body, "plain", "utf-8"))
+    try:
+        if int(settings.smtp_port) == 465:
+            server = smtplib.SMTP_SSL(settings.smtp_host, int(settings.smtp_port), timeout=15, context=ssl.create_default_context())
+        else:
+            server = smtplib.SMTP(settings.smtp_host, int(settings.smtp_port), timeout=15)
+        with server:
+            if int(settings.smtp_port) != 465:
+                server.starttls(context=ssl.create_default_context())
+            server.login(settings.smtp_user, settings.smtp_password)
+            server.sendmail(sender, recipients, msg.as_string())
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(f"邮件发送失败：{exc}") from exc
+    return "ok"
+
+
+def send_pushplus(config: dict[str, Any], subject: str, body: str) -> str:
+    token = str(config.get("token") or "").strip()
+    if not token:
+        raise RuntimeError("PushPlus token 未配置")
+    url = str(config.get("api_base") or "https://www.pushplus.plus/send").strip()
+    payload: dict[str, Any] = {
+        "token": token,
+        "title": subject,
+        "content": body,
+        "template": str(config.get("template") or "txt"),
+    }
+    topic = str(config.get("topic") or "").strip()
+    if topic:
+        payload["topic"] = topic
+    result = _post_json(url, payload)
+    if isinstance(result, dict) and result.get("code") not in (None, 200):
+        raise RuntimeError(f"PushPlus 返回失败：{result.get('msg') or result}")
+    return "ok"
+
+
+def send_xxtui(config: dict[str, Any], subject: str, body: str) -> str:
+    token = str(config.get("token") or "").strip()
+    if not token:
+        raise RuntimeError("XXTUI token 未配置")
+    base = str(config.get("api_base") or "https://wx.xtuis.cn").strip().rstrip("/")
+    url = f"{base}/{urllib.parse.quote(token, safe='')}.send"
+    params = {"text": subject, "desp": body}
+    channel = str(config.get("channel") or "").strip()
+    if channel:
+        params["channel"] = channel
+    req = urllib.request.Request(url + "?" + urllib.parse.urlencode(params), method="GET")
+    status, text = _http_read(req)
+    if status >= 400:
+        raise RuntimeError(f"HTTP {status}: {text[:200]}")
+    return "ok"
+
+
+def send_notification(settings, channel: dict[str, Any], notif: dict[str, Any]) -> str:
+    ctype = channel.get("type") or ""
+    config = channel.get("config") or {}
+    subject = notif.get("subject") or ""
+    body = notif.get("body") or ""
+    payload = notif.get("payload") or {}
+    if ctype == "webhook":
+        return send_webhook(config, subject, body, payload)
+    if ctype == "websocket":
+        return send_websocket(config, subject, body, payload)
+    if ctype == "email":
+        return send_email(settings, config, subject, body)
+    if ctype == "pushplus":
+        return send_pushplus(config, subject, body)
+    if ctype == "xxtui":
+        return send_xxtui(config, subject, body)
+    raise RuntimeError(f"不支持的通知渠道类型：{ctype}")
+
+
+def send_test_notification(settings, channel: dict[str, Any]) -> str:
+    now_text = now_naive().strftime("%Y-%m-%d %H:%M:%S")
+    subject = f"[Webhook Hub] 测试通知 - {channel.get('name') or channel.get('type')}"
+    body = f"渠道「{channel.get('name') or ''}」测试发送成功。\n发送时间：{now_text}"
+    payload = {
+        "event": "webhook_hub.test",
+        "title": subject,
+        "message": body,
+        "sent_at": now_text,
+    }
+    return send_notification(settings, channel, {"subject": subject, "body": body, "payload": payload})
+
+
+# ---------- 任务执行 ----------
+def task_due(task: dict[str, Any], now: datetime) -> bool:
+    from croniter import croniter
+
+    if not task.get("enabled", True):
+        return False
+    last = task.get("last_run_at")
+    if isinstance(last, datetime) and last.strftime("%Y%m%d%H%M") == now.strftime("%Y%m%d%H%M"):
+        return False
+    for line in split_cron_lines(task.get("cron_expr")):
+        try:
+            if croniter.match(line, now):
+                return True
+        except Exception:  # noqa: BLE001
+            continue
+    return False
+
+
+def _record_run(store, task_id: int | None, ran_at: datetime, status: str, message: str) -> None:
+    if task_id is None:
+        return
+    updater = getattr(store, "record_task_run", None)
+    if callable(updater):
+        try:
+            updater(task_id, ran_at=ran_at, status=status, message=message)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("记录任务 %s 运行结果失败: %s", task_id, exc)
+
+
+def run_task(store, settings, task: dict[str, Any], now: datetime | None = None, manual: bool = False) -> dict[str, Any]:
+    now_dt = now or now_naive()
+    task_id = task.get("id")
+    title = task.get("title") or ""
+    try:
+        window_start, window_end = compute_window(task, now_dt)
+        rows = store.list_messages_full(
+            source=title,
+            since=window_start,
+            until=window_end,
+            limit=1000,
+        )
+        evaluation = evaluate_task(task, rows or [])
+        if not evaluation["should_notify"]:
+            msg = (
+                f"命中 {len(evaluation['matched_rows'])} 条消息，未达到通知条件"
+                if evaluation["matched"]
+                else "未命中消息，未达到通知条件"
+            )
+            _record_run(store, task_id, now_dt, "skipped", msg)
+            log.info("任务 %s(%s) 跳过通知：%s", task.get("name"), task_id, msg)
+            return {"status": "skipped", "message": msg, "matched": evaluation["matched"], "notified": 0}
+
+        session = store.get_title(title) if hasattr(store, "get_title") else None
+        session_name = (session or {}).get("display_name") or title
+        display_fields = (session or {}).get("display_fields") or []
+        notif = build_notification(task, session_name, window_start, window_end, evaluation, display_fields)
+
+        channels = []
+        for cid in task.get("channel_ids") or []:
+            getter = getattr(store, "get_channel", None)
+            channel = getter(cid) if callable(getter) else None
+            if channel and channel.get("enabled", True):
+                channels.append(channel)
+        if not channels:
+            msg = "没有可用的通知渠道（未选择或渠道已停用）"
+            _record_run(store, task_id, now_dt, "failed", msg)
+            return {"status": "failed", "message": msg, "matched": evaluation["matched"], "notified": 0}
+
+        ok_count = 0
+        failures: list[str] = []
+        for channel in channels:
+            try:
+                send_notification(settings, channel, notif)
+                ok_count += 1
+            except Exception as exc:  # noqa: BLE001
+                failures.append(f"{channel.get('name') or channel.get('type')}: {exc}")
+                log.warning("任务 %s 通知渠道 %s 发送失败: %s", task_id, channel.get("name"), exc)
+
+        if failures and ok_count == 0:
+            status = "failed"
+            msg = "通知发送失败：" + "；".join(failures)
+        elif failures:
+            status = "partial"
+            msg = f"成功 {ok_count}/{len(channels)} 个渠道；失败：" + "；".join(failures)
+        else:
+            status = "notified"
+            msg = f"已通知 {ok_count} 个渠道（命中 {len(evaluation['matched_rows'])} 条消息）"
+        _record_run(store, task_id, now_dt, status, msg)
+        log.info("任务 %s(%s) 执行完成：%s", task.get("name"), task_id, msg)
+        return {"status": status, "message": msg, "matched": evaluation["matched"], "notified": ok_count}
+    except Exception as exc:  # noqa: BLE001
+        msg = f"任务执行异常：{exc}"
+        log.exception("任务 %s(%s) 执行异常", task.get("name"), task_id)
+        _record_run(store, task_id, now_dt, "failed", msg)
+        return {"status": "failed", "message": msg, "matched": False, "notified": 0}
+
+
+def run_due_tasks(store, settings, now: datetime | None = None) -> list[dict[str, Any]]:
+    now_dt = now or now_naive()
+    results: list[dict[str, Any]] = []
+    try:
+        tasks = store.list_tasks(enabled_only=True)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("读取定时任务失败: %s", exc)
+        return results
+    for task in tasks:
+        try:
+            if not task_due(task, now_dt):
+                continue
+            result = run_task(store, settings, task, now=now_dt)
+            results.append({"task_id": task.get("id"), "name": task.get("name"), **result})
+        except Exception as exc:  # noqa: BLE001
+            log.exception("调度任务 %s 异常", task.get("id"))
+            _record_run(store, task.get("id"), now_dt, "failed", f"调度异常：{exc}")
+    return results
+
+
+async def scheduler_loop(store, settings) -> None:
+    """后台循环：按 cron 检查并执行会话定时任务。"""
+    while True:
+        try:
+            ran = await asyncio.to_thread(run_due_tasks, store, settings)
+            for item in ran:
+                log.info("定时任务触发：%s(%s) -> %s", item.get("name"), item.get("task_id"), item.get("status"))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log.warning("定时任务调度循环异常（稍后重试）: %s", exc)
+        await asyncio.sleep(settings.task_poll_interval_seconds)

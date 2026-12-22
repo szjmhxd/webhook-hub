@@ -39,3 +39,35 @@ CREATE TABLE IF NOT EXISTS titles (
   created_at      DATETIME NOT NULL,
   updated_at      DATETIME NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS notify_channels (
+  id         BIGINT AUTO_INCREMENT PRIMARY KEY,
+  name       VARCHAR(64) NOT NULL UNIQUE COMMENT '渠道名称，如 老板邮箱 / 微信推送',
+  type       ENUM('webhook','websocket','email','pushplus','xxtui') NOT NULL COMMENT '通知渠道类型',
+  config     JSON NULL COMMENT '渠道配置：webhook url/headers、email to、pushplus token 等',
+  enabled    TINYINT(1) NOT NULL DEFAULT 1,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS session_tasks (
+  id              BIGINT AUTO_INCREMENT PRIMARY KEY,
+  title           VARCHAR(64) NOT NULL COMMENT '所属会话标识 titles.title',
+  name            VARCHAR(80) NOT NULL COMMENT '任务名称',
+  enabled         TINYINT(1) NOT NULL DEFAULT 1,
+  cron_expr       TEXT NOT NULL COMMENT 'cron 表达式，每行一条（5 段，Asia/Shanghai）',
+  scope_type      ENUM('today','recent','all') NOT NULL DEFAULT 'today' COMMENT '查询时间范围',
+  day_start_hour  TINYINT NOT NULL DEFAULT 4 COMMENT 'today 模式的业务日起点小时',
+  scope_hours     INT NOT NULL DEFAULT 24 COMMENT 'recent 模式回溯小时数',
+  condition_logic ENUM('all','any') NOT NULL DEFAULT 'all' COMMENT '同一消息需满足全部/任一条件',
+  conditions      JSON NULL COMMENT '条件列表：{type: keyword|field_equals|field_contains, path, value}',
+  notify_when     ENUM('matched','unmatched') NOT NULL DEFAULT 'matched' COMMENT '匹配到/未匹配到时通知',
+  channel_ids     JSON NULL COMMENT '通知渠道 id 数组',
+  last_run_at     DATETIME NULL,
+  last_status     VARCHAR(16) NULL COMMENT 'notified/skipped/failed',
+  last_message    TEXT NULL,
+  created_at      DATETIME NOT NULL,
+  updated_at      DATETIME NOT NULL,
+  KEY idx_task_title (title),
+  KEY idx_task_enabled (enabled)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
