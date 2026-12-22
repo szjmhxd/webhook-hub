@@ -382,8 +382,9 @@ class Store:
         select_parts = [
             "id, source, received_at, method, content_type, remote_ip",
             "LEFT(COALESCE(text_content, body), 200) AS summary",
-            "(body LIKE '%/9j/%' OR body LIKE '%iVBORw0KGgo%' OR body LIKE '%R0lGOD%' "
-            "OR body LIKE '%UklGR%' OR body LIKE '%data:image/%') AS has_image",
+            # 注意：pymysql 在带参数执行时会对整条 SQL 做 % 格式化，字面量 % 必须写成 %%
+            "(body LIKE '%%/9j/%%' OR body LIKE '%%iVBORw0KGgo%%' OR body LIKE '%%R0lGOD%%' "
+            "OR body LIKE '%%UklGR%%' OR body LIKE '%%data:image/%%') AS has_image",
         ]
         select_params: list[Any] = []
         for idx, path in enumerate(field_paths):
