@@ -2,7 +2,7 @@
 """一键在青龙面板创建/更新「每日委托奖励」检查所需环境变量，并创建/更新定时任务。
 
 用法（在本地 Windows 或 NAS 上执行均可，只依赖 Python 标准库）：
-  python setup_qinglong_daily_reward.py --base-url http://192.168.10.77:5700 --username szjmhxd
+  python setup_qinglong_daily_reward.py --base-url http://100.100.10.77:5700 --username szjmhxd
 
 执行后会依次提示输入（不回显）：青龙登录密码、bettergi 查询 Token、163 邮箱授权码。
 然后自动：
@@ -30,9 +30,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-DEFAULT_BASE_URL = "http://192.168.10.77:5700"
+DEFAULT_BASE_URL = "http://100.100.10.77:5700"
 DEFAULT_USERNAME = "szjmhxd"
-DEFAULT_SCHEDULE = "0 21 * * *"
+DEFAULT_SCHEDULE = "0 11 * * *"
 DEFAULT_SCRIPT_PATH = "my/check_daily_reward.py"
 DEFAULT_CRON_NAME = "每日委托奖励检查"
 
@@ -241,7 +241,7 @@ def main(argv=None) -> int:
         mail_pass = args.mail_pass or prompt_secret("163 邮箱授权码", "XXXTUI_MAIL_PASS")
 
         base_url = args.base_url.rstrip("/")
-        api_base = os.environ.get("WEBHOOK_API_BASE", "http://192.168.10.77:8787").rstrip("/")
+        api_base = os.environ.get("WEBHOOK_API_BASE", "http://100.100.10.77:8787").rstrip("/")
         env_defs = [
             ("WEBHOOK_DATA_MODE", "api", "每日奖励检查：api 模式"),
             ("WEBHOOK_API_BASE", api_base, "Webhook Hub 地址"),
