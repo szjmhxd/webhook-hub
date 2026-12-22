@@ -36,7 +36,7 @@ app/
   static/            app.css / app.js
 sql/schema.sql       表结构（启动时也会自动 CREATE TABLE IF NOT EXISTS）
 qinglong/            青龙每日奖励检查脚本
-tests/               pytest 自动化测试（63 项）
+tests/               pytest 自动化测试（65 项）
 ```
 
 ## 快速开始（NAS / Docker）
@@ -224,7 +224,7 @@ curl -H "X-Read-Token: <该会话的查询Token>" \
 ```bash
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
-.venv\Scripts\python.exe -m pytest -q        # 63 passed
+.venv\Scripts\python.exe -m pytest -q        # 65 passed
 ```
 
 本地不带 `.env` 也可直接运行 `python -m app` 查看 `/healthz` 与登录页（数据库不可用时接口会明确报错，恢复后自动重连）。

@@ -275,5 +275,6 @@ CREATE TABLE titles (
 - 会话级查询 Token（v1.6）：`titles` 新增 `read_token_mode`（global/static/dynamic，旧库启动自动补列）、`read_token`、`read_dynamic_rule`；会话编辑页新增「查询 API Token」一节（静态可生成/轮换/显示当前值，动态可配规则并显示当前 Token 与倒计时）；`GET /api/messages` 校验顺序：全局 READ_API_TOKEN（任意来源）→ 指定 source 对应会话的独立静态/动态查询 Token；仅配置会话 Token 时无 source 请求返回 503，错误 Token 返回 401。
 - 会话命名与查询 Token 说明（v1.7）：界面与文档将「标题」统一改称「会话」（路由 `/admin/titles` 与数据库表 `titles` 保持兼容不变）；查询 API Token 的「跟随全局」更名为「仅全局 Token」，并明确它只使用部署环境变量 `READ_API_TOKEN`、不会校验接收消息用的 Token，未配置全局 Token 时该模式无法查询。
 - 内嵌图片展示（v1.7）：消息 JSON 中 `data:image/...;base64` 或裸 base64 的 JPEG/PNG/GIF/WEBP（如 BetterGI 的 `screenshot` 字段）会自动在消息列表显示缩略图、详情页显示原图（`GET /admin/messages/{id}/images/{index}`，仅登录后可访问）；原始内容区省略 base64，图片接口带 `X-Content-Type-Options: nosniff`。
-- 会话级关键字段（v1.7）：`titles.display_fields` JSON 数组（旧库启动自动补列），会话编辑页「消息展示」可配置最多 12 个字段路径（逗号分隔，支持 `data.title`、`items.0.name` 等点路径，并提示最近一条消息包含的字段）；消息列表与详情页突出展示这些字段的值，底层通过 MySQL `JSON_EXTRACT` 仅取所需字段，不把完整 body 拉回应用层。测试增至 63 项。
+- 会话级关键字段（v1.7）：`titles.display_fields` JSON 数组（旧库启动自动补列），会话编辑页「消息展示」可配置最多 12 个字段路径（逗号分隔，支持 `data.title`、`items.0.name` 等点路径，并提示最近一条消息包含的字段）；消息列表与详情页突出展示这些字段的值，底层通过 MySQL `JSON_EXTRACT` 仅取所需字段，不把完整 body 拉回应用层。测试增至 65 项。
+- SQL 百分号转义修复（v1.7）：消息列表用于标记内嵌图片的 `LIKE '%/9j/%'` 等字面量 `%` 在 pymysql 带参数执行时会触发 `unsupported format character '/'`，已全部转义为 `%%`，并新增模拟 pymysql `%` 格式化的回归测试。
 - 待 NAS 部署后确认：反向代理/HTTPS、MySQL 实际连接信息、BetterGI 真实推送样本关键字校准、NAS 上 watchtower 自动拉取重启实测。
