@@ -5,6 +5,8 @@ import re
 import smtplib
 import threading
 from datetime import datetime, timedelta
+from email import message_from_string
+from email.header import decode_header
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from fastapi.testclient import TestClient
@@ -15,12 +17,15 @@ from app.main import create_app
 from app.task_engine import (
     build_notification,
     compute_window,
+    describe_notifiers,
     evaluate_task,
     run_due_tasks,
     run_task,
     send_email,
     send_pushplus,
+    send_test_task_notification,
     send_webhook,
+    send_websocket,
     send_xxtui,
     task_due,
     validate_cron_expr,
@@ -40,9 +45,7 @@ class FakeTaskStore:
             "enabled": True,
         }])
         self.messages = list(messages or [])
-        self.channels: list[dict] = []
         self.tasks: list[dict] = []
-        self._channel_id = 1
         self._task_id = 1
 
     def ensure_schema(self):
@@ -74,35 +77,6 @@ class FakeTaskStore:
         rows.sort(key=lambda m: (m["received_at"], m["id"]), reverse=True)
         return rows[:limit]
 
-    # channels
-    def list_channels(self):
-        return [dict(c) for c in self.channels]
-
-    def get_channel(self, channel_id):
-        for c in self.channels:
-            if c["id"] == channel_id:
-                return dict(c)
-        return None
-
-    def create_channel(self, data):
-        row = dict(data)
-        row["id"] = self._channel_id
-        self._channel_id += 1
-        self.channels.append(row)
-        return row["id"]
-
-    def update_channel(self, channel_id, data):
-        for i, c in enumerate(self.channels):
-            if c["id"] == channel_id:
-                new = dict(data)
-                new["id"] = channel_id
-                self.channels[i] = new
-                return
-
-    def delete_channel(self, channel_id):
-        self.channels = [c for c in self.channels if c["id"] != channel_id]
-
-    # tasks
     def list_tasks(self, title=None, enabled_only=False):
         rows = [dict(t) for t in self.tasks]
         if title:
@@ -130,7 +104,7 @@ class FakeTaskStore:
             "day_start_hour": data.get("day_start_hour", 4),
             "scope_hours": data.get("scope_hours", 24),
             "conditions": list(data.get("conditions") or []),
-            "channel_ids": list(data.get("channel_ids") or []),
+            "notifiers": list(data.get("notifiers") or []),
         })
         self._task_id += 1
         self.tasks.append(row)
@@ -276,9 +250,21 @@ def test_build_notification_includes_key_fields():
     assert notif["payload"]["matches"][0]["id"] == 296
 
 
-def test_run_task_notify_when_unmatched_and_skipped(monkeypatch):
+def test_describe_notifiers_masks_tokens():
+    text = describe_notifiers([
+        {"type": "email", "config": {"to": "a@b.com"}},
+        {"type": "pushplus", "config": {"token": "ptoken-123456", "topic": "g1"}},
+        {"type": "xxtui", "config": {"token": "xtoken-123456", "channel": "wx"}},
+        {"type": "webhook", "config": {"url": "http://x"}},
+    ])
+    assert "邮箱（a@b.com）" in text
+    assert "PushPlus" in text and "ptoken-123456" not in text
+    assert "XXTUI" in text and "xtoken-123456" not in text
+    assert "Webhook（http://x）" in text
+
+
+def test_run_task_uses_task_own_notifiers(monkeypatch):
     store = FakeTaskStore()
-    channel_id = store.create_channel({"name": "测试渠道", "type": "webhook", "enabled": True, "config": {"url": "http://x"}})
     store.messages = [{
         "id": 1,
         "source": "bettergi",
@@ -297,11 +283,14 @@ def test_run_task_notify_when_unmatched_and_skipped(monkeypatch):
         "condition_logic": "all",
         "conditions": [{"type": "keyword", "value": "每日委托奖励"}, {"type": "keyword", "value": "已领取"}],
         "notify_when": "unmatched",
-        "channel_ids": [channel_id],
+        "notifiers": [
+            {"type": "email", "config": {"to": "a@b.com"}},
+            {"type": "pushplus", "config": {"token": "t", "topic": ""}},
+        ],
     })
     settings = Settings(admin_password=PASSWORD, admin_username="admin", session_secret=SECRET)
     sent = []
-    monkeypatch.setattr(task_engine, "send_notification", lambda s, c, n: sent.append((c["name"], n["subject"])))
+    monkeypatch.setattr(task_engine, "send_notification", lambda s, c, n: sent.append((c["type"], n["subject"])))
 
     now = datetime(2026, 12, 22, 11, 0)
     res = run_task(store, settings, store.get_task(task_id), now=now)
@@ -309,26 +298,55 @@ def test_run_task_notify_when_unmatched_and_skipped(monkeypatch):
     assert sent == []
     assert store.get_task(task_id)["last_status"] == "skipped"
 
-    # 删除已领取消息后，未匹配 -> 应该通知
+    # 删除已领取消息后，未匹配 -> 应该通知任务自己的两个渠道
     store.messages = []
     res2 = run_task(store, settings, store.get_task(task_id), now=now)
     assert res2["status"] == "notified"
-    assert sent == [("测试渠道", "[BetterGI] 每日未领检查")]
+    assert sent == [("email", "[BetterGI] 每日未领检查"), ("pushplus", "[BetterGI] 每日未领检查")]
     assert store.get_task(task_id)["last_status"] == "notified"
+
+    # 没有配置渠道 -> 失败记录
+    store.tasks[0]["notifiers"] = []
+    res3 = run_task(store, settings, store.get_task(task_id), now=now)
+    assert res3["status"] == "failed" and "没有配置通知渠道" in res3["message"]
+
+
+def test_run_task_partial_failure(monkeypatch):
+    store = FakeTaskStore()
+    store.messages = []
+    task_id = store.create_task({
+        "title": "bettergi", "name": "测试", "enabled": True, "cron_expr": "0 11 * * *",
+        "scope_type": "all", "condition_logic": "all", "conditions": [],
+        "notify_when": "unmatched", "notifiers": [
+            {"type": "email", "config": {"to": "a@b.com"}},
+            {"type": "pushplus", "config": {"token": "t"}},
+        ],
+    })
+    settings = Settings(admin_password=PASSWORD, admin_username="admin", session_secret=SECRET)
+
+    def fake_send(settings, channel, notif):
+        if channel["type"] == "pushplus":
+            raise RuntimeError("boom")
+        return "ok"
+
+    monkeypatch.setattr(task_engine, "send_notification", fake_send)
+    res = run_task(store, settings, store.get_task(task_id), now=datetime(2026, 12, 22, 11, 0))
+    assert res["status"] == "partial"
+    assert "成功 1/2" in res["message"] and "PushPlus" in res["message"]
 
 
 def test_run_due_tasks_runs_only_due_enabled(monkeypatch):
     store = FakeTaskStore()
-    channel_id = store.create_channel({"name": "c", "type": "webhook", "enabled": True, "config": {"url": "http://x"}})
+    notifiers = [{"type": "webhook", "config": {"url": "http://x"}}]
     store.create_task({
         "title": "bettergi", "name": "到点任务", "enabled": True,
         "cron_expr": "0 11 * * *", "scope_type": "all", "condition_logic": "all",
-        "conditions": [], "notify_when": "unmatched", "channel_ids": [channel_id],
+        "conditions": [], "notify_when": "unmatched", "notifiers": notifiers,
     })
     store.create_task({
         "title": "bettergi", "name": "停用任务", "enabled": False,
         "cron_expr": "0 11 * * *", "scope_type": "all", "condition_logic": "all",
-        "conditions": [], "notify_when": "unmatched", "channel_ids": [channel_id],
+        "conditions": [], "notify_when": "unmatched", "notifiers": notifiers,
     })
     sent = []
     monkeypatch.setattr(task_engine, "send_notification", lambda s, c, n: sent.append(n["subject"]))
@@ -337,6 +355,29 @@ def test_run_due_tasks_runs_only_due_enabled(monkeypatch):
     assert len(results) == 1
     assert results[0]["name"] == "到点任务"
     assert results[0]["status"] == "notified"
+
+
+def test_send_test_task_notification_aggregates(monkeypatch):
+    task = {
+        "notifiers": [
+            {"type": "email", "config": {"to": "a@b.com"}},
+            {"type": "pushplus", "config": {"token": "t"}},
+        ]
+    }
+    sent = []
+    monkeypatch.setattr(task_engine, "send_notification", lambda s, c, n: sent.append((c["type"], n["subject"])))
+    settings = Settings(admin_password=PASSWORD, admin_username="admin", session_secret=SECRET)
+    ok_count, failures = send_test_task_notification(settings, task)
+    assert ok_count == 2 and failures == []
+    assert [s[0] for s in sent] == ["email", "pushplus"]
+    assert sent[0][1] == "[Webhook Hub] 测试通知 - 邮箱"
+
+    monkeypatch.setattr(task_engine, "send_notification", lambda s, c, n: (_ for _ in ()).throw(RuntimeError("bad")))
+    try:
+        send_test_task_notification(settings, task)
+        assert False, "should raise"
+    except RuntimeError as exc:
+        assert "邮箱: bad" in str(exc) and "PushPlus: bad" in str(exc)
 
 
 # ---------- 渠道发送单测 ----------
@@ -403,10 +444,7 @@ def test_webhook_pushplus_xxtui_senders():
 def test_send_websocket_sends_json_payload():
     from websockets.sync.server import serve
 
-    from app.task_engine import send_websocket
-
     received = []
-    ready = threading.Event()
 
     def handler(ws):
         received.append(json.loads(ws.recv()))
@@ -414,9 +452,7 @@ def test_send_websocket_sends_json_payload():
 
     server = serve(handler, "127.0.0.1", 0)
     port = server.socket.getsockname()[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    ready.wait(0.05)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         payload = {"event": "webhook_hub.test", "title": "T", "message": "M"}
         assert send_websocket({"url": f"ws://127.0.0.1:{port}", "headers": "X-Token: ws1"}, "标题", "正文", payload) == "ok"
@@ -461,9 +497,6 @@ def test_send_email_uses_smtp_settings(monkeypatch):
     sender, recipients, msg = calls["send"]
     assert sender == "from@example.com"
     assert recipients == ["a@example.com", "b@example.com"]
-    from email import message_from_string
-    from email.header import decode_header
-
     parsed = message_from_string(msg)
     subject = "".join(
         part.decode(charset or "utf-8") if isinstance(part, bytes) else part
@@ -474,151 +507,122 @@ def test_send_email_uses_smtp_settings(monkeypatch):
 
 
 # ---------- 后台路由 ----------
-def test_tasks_and_channels_require_login():
+def test_tasks_require_login_and_channels_entry_redirects():
     client, _store, _settings = make_client()
-    for path in ("/admin/tasks", "/admin/channels", "/admin/tasks/new", "/admin/channels/new"):
+    for path in ("/admin/tasks", "/admin/tasks/new"):
         resp = client.get(path, follow_redirects=False)
         assert resp.status_code == 303
         assert resp.headers["location"].startswith("/admin/login")
+    resp = client.get("/admin/channels", follow_redirects=False)
+    assert resp.status_code == 303 and resp.headers["location"] == "/admin/tasks"
 
 
-def test_channel_crud_and_secret_preserved():
+def _base_task_data(token: str, **extra):
+    data = {
+        "csrf_token": token,
+        "title": "bettergi",
+        "name": "每日委托奖励检查",
+        "enabled": "1",
+        "cron_expr": "0 11 * * *\n0 21 * * *",
+        "scope_type": "today",
+        "day_start_hour": "4",
+        "scope_hours": "24",
+        "condition_logic": "all",
+        "cond_type": ["keyword", "keyword"],
+        "cond_path": ["", ""],
+        "cond_value": ["每日委托奖励", "已领取"],
+        "notify_when": "unmatched",
+    }
+    data.update(extra)
+    return data
+
+
+def test_task_crud_inline_notifiers_and_run_test(monkeypatch):
     client, store, _settings = make_client()
     login(client)
-    page = client.get("/admin/channels/new")
-    token = csrf_from(page.text)
-    resp = client.post(
-        "/admin/channels/new",
-        data={
-            "csrf_token": token, "name": "微信推送", "type": "pushplus", "enabled": "1",
-            "pp_token": "ptoken-123456", "pp_topic": "group1", "pp_template": "txt",
-        },
-        follow_redirects=False,
-    )
-    assert resp.status_code == 303
-    assert store.channels[0]["type"] == "pushplus"
-    assert store.channels[0]["config"]["token"] == "ptoken-123456"
-
-    page = client.get("/admin/channels")
-    assert "微信推送" in page.text
-    assert "ptoken-123456" not in page.text
-
-    # 重名拒绝
-    bad = client.post(
-        "/admin/channels/new",
-        data={"csrf_token": token, "name": "微信推送", "type": "email", "enabled": "1", "email_to": "a@b.com"},
-        follow_redirects=False,
-    )
-    assert bad.status_code == 400 and "已存在" in bad.text
-
-    # 编辑时留空 token 保留原值
-    edit_page = client.get("/admin/channels/1/edit")
-    assert "ptoken-123456" not in edit_page.text
-    resp = client.post(
-        "/admin/channels/1/edit",
-        data={
-            "csrf_token": csrf_from(edit_page.text), "name": "微信推送2", "type": "pushplus", "enabled": "1",
-            "pp_token": "", "pp_topic": "group2", "pp_template": "markdown",
-        },
-        follow_redirects=False,
-    )
-    assert resp.status_code == 303
-    row = store.get_channel(1)
-    assert row["name"] == "微信推送2"
-    assert row["config"]["token"] == "ptoken-123456"
-    assert row["config"]["template"] == "markdown"
-
-    # 测试通知
-    tested = []
-    import app.routes.automation as automation_module
-
-    original = automation_module.send_test_notification
-    automation_module.send_test_notification = lambda s, c: tested.append(c["name"]) or "ok"
-    try:
-        resp = client.post("/admin/channels/1/test", data={"csrf_token": token}, follow_redirects=False)
-        assert resp.status_code == 303 and "ok=1" in resp.headers["location"]
-    finally:
-        automation_module.send_test_notification = original
-    assert tested == ["微信推送2"]
-
-    # 停用 + 删除
-    client.post("/admin/channels/1/toggle", data={"csrf_token": token}, follow_redirects=False)
-    assert store.get_channel(1)["enabled"] is False
-    client.post("/admin/channels/1/delete", data={"csrf_token": token}, follow_redirects=False)
-    assert store.channels == []
-
-
-def test_task_crud_multiple_cron_and_run_now(monkeypatch):
-    client, store, _settings = make_client()
-    login(client)
-    channel_id = store.create_channel({"name": "邮箱提醒", "type": "email", "enabled": True, "config": {"to": "a@b.com"}})
-
     page = client.get("/admin/tasks/new?title=bettergi")
     assert "bettergi" in page.text
+    assert "通知渠道（仅当前任务生效）" in page.text
+    assert "/admin/channels/new" not in page.text
     token = csrf_from(page.text)
-    data = {
-        "csrf_token": token, "title": "bettergi", "name": "每日委托奖励检查", "enabled": "1",
-        "cron_expr": "0 11 * * *\n0 21 * * *", "scope_type": "today", "day_start_hour": "4", "scope_hours": "24",
-        "condition_logic": "all",
-        "cond_type": ["keyword", "keyword"], "cond_path": ["", ""], "cond_value": ["每日委托奖励", "已领取"],
-        "notify_when": "unmatched", "channel_ids": [str(channel_id)],
-    }
+
+    data = _base_task_data(
+        token,
+        notify_types=["email", "pushplus", "webhook"],
+        notify_email_to="a@b.com",
+        notify_email_subject_prefix="[提醒]",
+        notify_pp_token="ptoken-123456",
+        notify_pp_topic="group1",
+        notify_pp_template="txt",
+        notify_webhook_url="http://192.168.10.77:9000/hook",
+        notify_webhook_method="POST",
+        notify_webhook_headers="X-Token: abc",
+        notify_webhook_content_type="application/json",
+    )
     resp = client.post("/admin/tasks/new", data=data, follow_redirects=False)
     assert resp.status_code == 303 and resp.headers["location"] == "/admin/tasks?notice=task_created"
     task = store.tasks[0]
     assert task["cron_expr"] == "0 11 * * *\n0 21 * * *"
     assert len(task["conditions"]) == 2
     assert task["notify_when"] == "unmatched"
-    assert task["channel_ids"] == [channel_id]
+    by_type = {n["type"]: n["config"] for n in task["notifiers"]}
+    assert by_type["email"] == {"to": "a@b.com", "subject_prefix": "[提醒]"}
+    assert by_type["pushplus"] == {"token": "ptoken-123456", "topic": "group1", "template": "txt"}
+    assert by_type["webhook"]["url"] == "http://192.168.10.77:9000/hook"
 
     page = client.get("/admin/tasks")
     assert "每日委托奖励检查" in page.text
     assert "0 11 * * *" in page.text and "0 21 * * *" in page.text
     assert "不符合条件时通知" in page.text
-    assert "邮箱提醒" in page.text
+    assert "邮箱（a@b.com）" in page.text
+    assert "ptoken-123456" not in page.text
+    assert "pto*******456" in page.text
 
-    # 非法 cron 拒绝
-    bad = client.post("/admin/tasks/new", data={
-        "csrf_token": token, "title": "bettergi", "name": "坏任务",
-        "cron_expr": "bad cron", "scope_type": "today", "day_start_hour": "4", "scope_hours": "24",
-        "condition_logic": "all", "notify_when": "matched", "channel_ids": [str(channel_id)],
-    }, follow_redirects=False)
-    assert bad.status_code == 400 and "cron 表达式无效" in bad.text
-
-    # 未选渠道拒绝
-    bad2 = client.post("/admin/tasks/new", data={
-        "csrf_token": token, "title": "bettergi", "name": "无渠道",
-        "cron_expr": "0 11 * * *", "scope_type": "today", "day_start_hour": "4", "scope_hours": "24",
-        "condition_logic": "all", "notify_when": "matched",
-    }, follow_redirects=False)
-    assert bad2.status_code == 400 and "至少选择一个" in bad2.text
-
-    # 编辑
+    # 编辑表单不回显完整 Token，但有脱敏提示
     edit = client.get("/admin/tasks/1/edit")
     assert "0 21 * * *" in edit.text
-    resp = client.post("/admin/tasks/1/edit", data={
-        "csrf_token": csrf_from(edit.text), "title": "bettergi", "name": "改名任务", "enabled": "1",
-        "cron_expr": "0 11 * * *", "scope_type": "recent", "day_start_hour": "4", "scope_hours": "12",
-        "condition_logic": "any",
-        "cond_type": ["field_equals"], "cond_path": ["event"], "cond_value": ["daily.reward"],
-        "notify_when": "matched", "channel_ids": [str(channel_id)],
-    }, follow_redirects=False)
+    assert "ptoken-123456" not in edit.text
+    assert "pto*******456" in edit.text
+
+    # 编辑时留空 PushPlus token 保留原值，并改为单渠道
+    resp = client.post("/admin/tasks/1/edit", data=_base_task_data(
+        csrf_from(edit.text),
+        title="bettergi", name="改名任务",
+        scope_type="recent", scope_hours="12", condition_logic="any",
+        cond_type=["field_equals"], cond_path=["event"], cond_value=["daily.reward"],
+        notify_when="matched",
+        notify_types=["pushplus"],
+        notify_pp_token="", notify_pp_topic="group2", notify_pp_template="markdown",
+    ), follow_redirects=False)
     assert resp.status_code == 303
     task = store.get_task(1)
     assert task["name"] == "改名任务" and task["scope_type"] == "recent" and task["scope_hours"] == 12
     assert task["conditions"] == [{"type": "field_equals", "path": "event", "value": "daily.reward"}]
+    assert task["notifiers"] == [{"type": "pushplus", "config": {"token": "ptoken-123456", "topic": "group2", "template": "markdown"}}]
 
-    # 立即运行（打桩 run_task）
+    # 立即运行
     import app.routes.automation as automation_module
 
-    original = automation_module.run_task
+    original_run = automation_module.run_task
     automation_module.run_task = lambda s, st, t: {"status": "notified", "message": "已通知 1 个渠道", "matched": True, "notified": 1}
     try:
         resp = client.post("/admin/tasks/1/run", data={"csrf_token": token}, follow_redirects=False)
         assert resp.status_code == 303
         assert "notice=ran" in resp.headers["location"] and "result=notified" in resp.headers["location"]
     finally:
-        automation_module.run_task = original
+        automation_module.run_task = original_run
+
+    # 测试通知（打桩）
+    tested = []
+    original_test = automation_module.send_test_task_notification
+    automation_module.send_test_task_notification = lambda s, t: tested.append(t["name"]) or (1, [])
+    try:
+        resp = client.post("/admin/tasks/1/test-notify", data={"csrf_token": token}, follow_redirects=False)
+        assert resp.status_code == 303
+        assert "notice=tested" in resp.headers["location"] and "ok=1" in resp.headers["location"]
+    finally:
+        automation_module.send_test_task_notification = original_test
+    assert tested == ["改名任务"]
 
     # 停用 / 删除
     client.post("/admin/tasks/1/toggle", data={"csrf_token": token}, follow_redirects=False)
@@ -627,37 +631,49 @@ def test_task_crud_multiple_cron_and_run_now(monkeypatch):
     assert store.tasks == []
 
 
-def test_channel_validation_all_types():
+def test_task_validation_cron_and_notifier_fields():
     client, store, _settings = make_client()
     login(client)
-    page = client.get("/admin/channels/new")
+    page = client.get("/admin/tasks/new")
     token = csrf_from(page.text)
 
-    # webhook 校验
-    bad = client.post("/admin/channels/new", data={"csrf_token": token, "name": "w", "type": "webhook", "enabled": "1", "wh_url": "ftp://x"}, follow_redirects=False)
+    # 未配置渠道
+    bad = client.post("/admin/tasks/new", data=_base_task_data(token), follow_redirects=False)
+    assert bad.status_code == 400 and "至少配置一种通知渠道" in bad.text
+
+    # 非法 cron
+    bad = client.post("/admin/tasks/new", data=_base_task_data(token, cron_expr="bad cron", notify_types=["email"], notify_email_to="a@b.com"), follow_redirects=False)
+    assert bad.status_code == 400 and "cron 表达式无效" in bad.text
+
+    # Webhook 地址
+    bad = client.post("/admin/tasks/new", data=_base_task_data(token, notify_types=["webhook"], notify_webhook_url="ftp://x"), follow_redirects=False)
     assert bad.status_code == 400 and "http://" in bad.text
-    ok = client.post("/admin/channels/new", data={"csrf_token": token, "name": "w", "type": "webhook", "enabled": "1", "wh_url": "http://192.168.10.77:9000/hook", "wh_method": "POST"}, follow_redirects=False)
-    assert ok.status_code == 303
 
-    # websocket
-    ok = client.post("/admin/channels/new", data={"csrf_token": token, "name": "ws", "type": "websocket", "enabled": "1", "ws_url": "ws://192.168.10.77:9001/ws"}, follow_redirects=False)
-    assert ok.status_code == 303
+    # WebSocket 地址
+    bad = client.post("/admin/tasks/new", data=_base_task_data(token, notify_types=["websocket"], notify_ws_url="http://x"), follow_redirects=False)
+    assert bad.status_code == 400 and "ws://" in bad.text
 
-    # email 缺少收件人
-    bad = client.post("/admin/channels/new", data={"csrf_token": token, "name": "mail", "type": "email", "enabled": "1", "email_to": ""}, follow_redirects=False)
+    # 邮箱缺少收件人
+    bad = client.post("/admin/tasks/new", data=_base_task_data(token, notify_types=["email"], notify_email_to=""), follow_redirects=False)
     assert bad.status_code == 400 and "收件人" in bad.text
-    ok = client.post("/admin/channels/new", data={"csrf_token": token, "name": "mail", "type": "email", "enabled": "1", "email_to": "a@b.com"}, follow_redirects=False)
-    assert ok.status_code == 303
 
-    # pushplus 缺 token
-    bad = client.post("/admin/channels/new", data={"csrf_token": token, "name": "pp", "type": "pushplus", "enabled": "1", "pp_token": ""}, follow_redirects=False)
-    assert bad.status_code == 400 and "token" in bad.text
-    ok = client.post("/admin/channels/new", data={"csrf_token": token, "name": "pp", "type": "pushplus", "enabled": "1", "pp_token": "t1"}, follow_redirects=False)
-    assert ok.status_code == 303
+    # PushPlus / XXTUI 缺少 token
+    bad = client.post("/admin/tasks/new", data=_base_task_data(token, notify_types=["pushplus"], notify_pp_token=""), follow_redirects=False)
+    assert bad.status_code == 400 and "PushPlus" in bad.text
+    bad = client.post("/admin/tasks/new", data=_base_task_data(token, notify_types=["xxtui"], notify_xt_token=""), follow_redirects=False)
+    assert bad.status_code == 400 and "XXTUI" in bad.text
+    assert store.tasks == []
 
-    # xxtui 缺 token
-    bad = client.post("/admin/channels/new", data={"csrf_token": token, "name": "xx", "type": "xxtui", "enabled": "1", "xt_token": ""}, follow_redirects=False)
-    assert bad.status_code == 400 and "token" in bad.text
-    ok = client.post("/admin/channels/new", data={"csrf_token": token, "name": "xx", "type": "xxtui", "enabled": "1", "xt_token": "xt1", "xt_api_base": "https://wx.xtuis.cn"}, follow_redirects=False)
+    # 五种全部合法
+    ok = client.post("/admin/tasks/new", data=_base_task_data(
+        token,
+        notify_types=["webhook", "websocket", "email", "pushplus", "xxtui"],
+        notify_webhook_url="http://x/hook",
+        notify_ws_url="ws://x/ws",
+        notify_email_to="a@b.com",
+        notify_pp_token="pt",
+        notify_xt_token="xt",
+        notify_xt_api_base="https://wx.xtuis.cn",
+    ), follow_redirects=False)
     assert ok.status_code == 303
-    assert len(store.channels) == 5
+    assert len(store.tasks[0]["notifiers"]) == 5

@@ -3,7 +3,6 @@
 {% block page_title %}定时任务{% endblock %}
 
 {% block toolbar_actions %}
-  <a class="btn btn--tinted btn--compact" href="/admin/channels">通知渠道</a>
   <a class="btn btn--prominent btn--compact" href="/admin/tasks/new{% if source %}?title={{ source|urlencode }}{% endif %}">新建任务</a>
 {% endblock %}
 
@@ -23,17 +22,9 @@
 <section class="card empty-state">
   <h2 class="t-title-3">还没有定时任务</h2>
   <p class="t-subhead t-secondary">
-    每个会话可以创建多条定时任务，分别设置 cron、查询范围、通知条件和通知渠道。
+    每个会话可以创建多条定时任务，分别设置 cron、查询范围、判断条件，以及只在当前任务生效的通知渠道。
   </p>
-  {% if not channels %}
-  <p class="t-footnote t-secondary mb-4">请先创建至少一个通知渠道，再回来新建任务。</p>
-  <div class="gap-2" style="justify-content:center">
-    <a class="btn btn--tinted btn--compact" href="/admin/channels/new">新建通知渠道</a>
-    <a class="btn btn--plain btn--compact" href="/admin/tasks/new">新建任务</a>
-  </div>
-  {% else %}
   <a class="btn btn--prominent btn--compact" href="/admin/tasks/new{% if source %}?title={{ source|urlencode }}{% endif %}">新建任务</a>
-  {% endif %}
 </section>
 {% else %}
 <p class="list-section-header">共 {{ total_tasks }} 条任务{% if source %} · 已筛选会话{% endif %}</p>
@@ -57,6 +48,10 @@
       <form method="post" action="/admin/tasks/{{ t.id }}/run" class="inline-form">
         <input type="hidden" name="csrf_token" value="{{ session.csrf }}">
         <button class="btn btn--tinted btn--compact" type="submit">立即运行</button>
+      </form>
+      <form method="post" action="/admin/tasks/{{ t.id }}/test-notify" class="inline-form">
+        <input type="hidden" name="csrf_token" value="{{ session.csrf }}">
+        <button class="btn btn--plain btn--compact" type="submit">测试通知</button>
       </form>
       <a class="btn btn--plain btn--compact" href="/admin/tasks/{{ t.id }}/edit">编辑</a>
       <form method="post" action="/admin/tasks/{{ t.id }}/toggle" class="inline-form">
@@ -84,14 +79,8 @@
       <span class="meta-value">{{ t.condition_summary }}</span>
     </div>
     <div class="meta-item">
-      <span class="meta-label">通知渠道</span>
-      <div class="chip-row">
-        {% for name in t.channel_names %}
-        <span class="badge badge--muted">{{ name }}</span>
-        {% else %}
-        <span class="t-footnote t-secondary">未配置</span>
-        {% endfor %}
-      </div>
+      <span class="meta-label">通知渠道（仅本任务）</span>
+      <span class="meta-value">{{ t.notifier_summary }}</span>
     </div>
     <div class="meta-item">
       <span class="meta-label">最近运行</span>

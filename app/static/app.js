@@ -261,20 +261,20 @@
     });
   }
 
-  /* 通知渠道表单：按渠道类型显示对应配置区 */
-  function syncChannelSections() {
-    var select = document.querySelector("[data-channel-type]");
-    if (!select) return;
-    var type = select.value;
-    document.querySelectorAll("[data-channel-section]").forEach(function (section) {
-      section.classList.toggle("hidden", section.dataset.channelSection !== type);
+  /* 定时任务表单：按勾选的通知渠道显示对应配置区 */
+  function syncNotifierSections() {
+    var checked = {};
+    document.querySelectorAll('input[name="notify_types"]').forEach(function (input) {
+      checked[input.value] = input.checked;
+    });
+    document.querySelectorAll("[data-notifier-section]").forEach(function (section) {
+      section.classList.toggle("hidden", !checked[section.dataset.notifierSection]);
     });
   }
-  var channelTypeSelect = document.querySelector("[data-channel-type]");
-  if (channelTypeSelect) {
-    channelTypeSelect.addEventListener("change", syncChannelSections);
-    syncChannelSections();
-  }
+  document.querySelectorAll('input[name="notify_types"]').forEach(function (input) {
+    input.addEventListener("change", syncNotifierSections);
+  });
+  syncNotifierSections();
 
   /* 消息列表：自动定时刷新（频率可调，偏好存 localStorage；编辑筛选时不打断） */
   var autoRefresh = document.getElementById("auto-refresh");

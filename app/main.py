@@ -71,7 +71,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         if hasattr(db, "cleanup_expired"):
             cleanup_task = asyncio.create_task(_cleanup_loop(db, settings))
         scheduler_task = None
-        if all(hasattr(db, attr) for attr in ("list_tasks", "get_channel", "list_messages_full", "record_task_run")):
+        if all(hasattr(db, attr) for attr in ("list_tasks", "list_messages_full", "record_task_run")):
             from .task_engine import scheduler_loop
 
             scheduler_task = asyncio.create_task(scheduler_loop(db, settings))

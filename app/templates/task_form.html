@@ -150,26 +150,136 @@
     </div>
   </section>
 
-  <p class="list-section-header">通知渠道</p>
+  <p class="list-section-header">通知渠道（仅当前任务生效）</p>
   <section class="card">
-    {% if channels %}
-      {% for c in channels %}
-      <div class="check-row">
-        <input type="checkbox" id="ch-{{ c.id }}" name="channel_ids" value="{{ c.id }}"
-               {% if (c.id|string) in values.channel_ids %}checked{% endif %}>
-        <label for="ch-{{ c.id }}">
-          <strong>{{ c.name }}</strong>
-          <span class="badge badge--accent">{{ c.type_label }}</span>
-          {% if not c.enabled %}<span class="badge badge--muted">已停用，运行时跳过</span>{% endif %}
-          <span class="t-footnote t-secondary"> · {{ c.config_summary }}</span>
-        </label>
+    <p class="t-footnote t-secondary mb-3">
+      每条定时任务单独保存自己的通知渠道和参数，互不影响；可同时勾选多种，触发时逐个发送。勾选后填写对应配置。
+    </p>
+
+    <div class="check-row">
+      <input type="checkbox" id="nt-webhook" name="notify_types" value="webhook" {% if 'webhook' in values.notify_types %}checked{% endif %}>
+      <label for="nt-webhook"><strong>Webhook</strong> <span class="t-footnote t-secondary"> · POST JSON / GET，可自定义请求头与请求体模板</span></label>
+    </div>
+    <div class="notifier-block" data-notifier-section="webhook">
+      <div class="field-group">
+        <label class="field-label" for="f-nt-wh-url">目标 URL</label>
+        <input class="field field--mono" id="f-nt-wh-url" name="notify_webhook_url" type="url" value="{{ values.notify_webhook_url }}"
+               placeholder="https://example.com/notify" autocomplete="off" spellcheck="false">
       </div>
-      {% endfor %}
-      <span class="field-hint">可多选，任务触发时会按勾选的渠道逐个发送。<a href="/admin/channels">管理通知渠道</a></span>
-    {% else %}
-      <p class="t-subhead t-secondary mb-3">还没有通知渠道，请先创建至少一个。</p>
-      <a class="btn btn--tinted btn--compact" href="/admin/channels/new">新建通知渠道</a>
-    {% endif %}
+      <div class="filter-grid">
+        <div class="field-group">
+          <label class="field-label" for="f-nt-wh-method">请求方法</label>
+          <select class="field" id="f-nt-wh-method" name="notify_webhook_method">
+            <option value="POST" {% if values.notify_webhook_method == 'POST' %}selected{% endif %}>POST（JSON）</option>
+            <option value="GET" {% if values.notify_webhook_method == 'GET' %}selected{% endif %}>GET（title/content 查询参数）</option>
+          </select>
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="f-nt-wh-content-type">Content-Type</label>
+          <input class="field field--mono" id="f-nt-wh-content-type" name="notify_webhook_content_type" type="text"
+                 value="{{ values.notify_webhook_content_type or 'application/json' }}" placeholder="application/json">
+        </div>
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="f-nt-wh-headers">附加请求头（每行 Key: Value）</label>
+        <textarea class="field field--mono" id="f-nt-wh-headers" name="notify_webhook_headers" rows="2" spellcheck="false"
+                  placeholder="Authorization: Bearer xxx">{{ values.notify_webhook_headers }}</textarea>
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="f-nt-wh-template">自定义请求体模板（可选，仅 POST）</label>
+        <textarea class="field field--mono" id="f-nt-wh-template" name="notify_webhook_body_template" rows="2" spellcheck="false"
+                  placeholder="留空发送完整 JSON；可用占位符 {title}、{content}、{json}">{{ values.notify_webhook_body_template }}</textarea>
+      </div>
+    </div>
+
+    <div class="check-row">
+      <input type="checkbox" id="nt-websocket" name="notify_types" value="websocket" {% if 'websocket' in values.notify_types %}checked{% endif %}>
+      <label for="nt-websocket"><strong>WebSocket</strong> <span class="t-footnote t-secondary"> · 连接目标地址发送一条 JSON 后断开</span></label>
+    </div>
+    <div class="notifier-block" data-notifier-section="websocket">
+      <div class="field-group">
+        <label class="field-label" for="f-nt-ws-url">WebSocket 地址</label>
+        <input class="field field--mono" id="f-nt-ws-url" name="notify_ws_url" type="text" value="{{ values.notify_ws_url }}"
+               placeholder="ws://192.168.10.77:8080/notify" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="f-nt-ws-headers">附加请求头（每行 Key: Value）</label>
+        <textarea class="field field--mono" id="f-nt-ws-headers" name="notify_ws_headers" rows="2" spellcheck="false"
+                  placeholder="Authorization: Bearer xxx">{{ values.notify_ws_headers }}</textarea>
+      </div>
+    </div>
+
+    <div class="check-row">
+      <input type="checkbox" id="nt-email" name="notify_types" value="email" {% if 'email' in values.notify_types %}checked{% endif %}>
+      <label for="nt-email"><strong>邮箱</strong> <span class="t-footnote t-secondary"> · 通过服务端 SMTP 发送</span></label>
+    </div>
+    <div class="notifier-block" data-notifier-section="email">
+      {% if not smtp_ready %}
+      <div class="notice notice--error" role="alert">服务容器还没有配置 SMTP_HOST / SMTP_USER / SMTP_PASS，邮箱渠道暂时无法发送。</div>
+      {% endif %}
+      <div class="field-group">
+        <label class="field-label" for="f-nt-email-to">收件人</label>
+        <input class="field" id="f-nt-email-to" name="notify_email_to" type="text" value="{{ values.notify_email_to }}"
+               placeholder="1554764876@qq.com，多个用英文逗号分隔" autocomplete="off">
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="f-nt-email-prefix">主题前缀（可选）</label>
+        <input class="field" id="f-nt-email-prefix" name="notify_email_subject_prefix" type="text"
+               value="{{ values.notify_email_subject_prefix }}" placeholder="如：[提醒]">
+      </div>
+      <span class="field-hint">发件账号来自服务环境变量 SMTP_HOST / SMTP_PORT / SMTP_USER / SMTP_PASS / SMTP_FROM_NAME（兼容 XXXTUI_* 旧变量）。</span>
+    </div>
+
+    <div class="check-row">
+      <input type="checkbox" id="nt-pushplus" name="notify_types" value="pushplus" {% if 'pushplus' in values.notify_types %}checked{% endif %}>
+      <label for="nt-pushplus"><strong>PushPlus</strong> <span class="t-footnote t-secondary"> · 微信推送</span></label>
+    </div>
+    <div class="notifier-block" data-notifier-section="pushplus">
+      <div class="field-group">
+        <label class="field-label" for="f-nt-pp-token">Token</label>
+        <input class="field field--mono" id="f-nt-pp-token" name="notify_pp_token" type="password" value="{{ values.notify_pp_token }}"
+               placeholder="{% if existing_tokens.pushplus %}当前：{{ existing_tokens.pushplus }}（留空不修改）{% else %}PushPlus token{% endif %}"
+               autocomplete="new-password" spellcheck="false">
+      </div>
+      <div class="filter-grid">
+        <div class="field-group">
+          <label class="field-label" for="f-nt-pp-topic">群组编码（可选）</label>
+          <input class="field" id="f-nt-pp-topic" name="notify_pp_topic" type="text" value="{{ values.notify_pp_topic }}" placeholder="topic">
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="f-nt-pp-template">内容模板</label>
+          <select class="field" id="f-nt-pp-template" name="notify_pp_template">
+            <option value="txt" {% if values.notify_pp_template == 'txt' %}selected{% endif %}>txt</option>
+            <option value="html" {% if values.notify_pp_template == 'html' %}selected{% endif %}>html</option>
+            <option value="markdown" {% if values.notify_pp_template == 'markdown' %}selected{% endif %}>markdown</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <div class="check-row">
+      <input type="checkbox" id="nt-xxtui" name="notify_types" value="xxtui" {% if 'xxtui' in values.notify_types %}checked{% endif %}>
+      <label for="nt-xxtui"><strong>XXTUI（虾推啥）</strong> <span class="t-footnote t-secondary"> · GET {api_base}/{token}.send</span></label>
+    </div>
+    <div class="notifier-block" data-notifier-section="xxtui">
+      <div class="field-group">
+        <label class="field-label" for="f-nt-xt-token">Token</label>
+        <input class="field field--mono" id="f-nt-xt-token" name="notify_xt_token" type="password" value="{{ values.notify_xt_token }}"
+               placeholder="{% if existing_tokens.xxtui %}当前：{{ existing_tokens.xxtui }}（留空不修改）{% else %}虾推啥 token{% endif %}"
+               autocomplete="new-password" spellcheck="false">
+      </div>
+      <div class="filter-grid">
+        <div class="field-group">
+          <label class="field-label" for="f-nt-xt-api-base">API 地址</label>
+          <input class="field field--mono" id="f-nt-xt-api-base" name="notify_xt_api_base" type="text"
+                 value="{{ values.notify_xt_api_base or 'https://wx.xtuis.cn' }}" placeholder="https://wx.xtuis.cn">
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="f-nt-xt-channel">推送通道（可选）</label>
+          <input class="field" id="f-nt-xt-channel" name="notify_xt_channel" type="text" value="{{ values.notify_xt_channel }}" placeholder="如 wx / qq">
+        </div>
+      </div>
+    </div>
   </section>
 
   <div class="card-actions mt-4">

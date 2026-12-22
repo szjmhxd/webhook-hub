@@ -100,6 +100,39 @@ def describe_conditions(task: dict[str, Any]) -> str:
     return f"{cond_text} · {when}"
 
 
+def _mask(value: str | None) -> str:
+    if not value:
+        return ""
+    if len(value) <= 6:
+        return "*" * len(value)
+    return value[:3] + "*" * (len(value) - 6) + value[-3:]
+
+
+def describe_notifiers(notifiers: list[dict[str, Any]] | None) -> str:
+    """把任务自带的渠道配置概括成一行，用于列表展示。"""
+    parts: list[str] = []
+    for notifier in notifiers or []:
+        if not isinstance(notifier, dict):
+            continue
+        ctype = notifier.get("type") or ""
+        cfg = notifier.get("config") or {}
+        label = CHANNEL_TYPES.get(ctype, ctype)
+        if ctype == "webhook":
+            detail = str(cfg.get("url") or "未配置 URL")
+        elif ctype == "websocket":
+            detail = str(cfg.get("url") or "未配置 URL")
+        elif ctype == "email":
+            detail = str(cfg.get("to") or "未配置收件人")
+        elif ctype == "pushplus":
+            detail = f"群组 {cfg.get('topic') or '无'} · Token {_mask(cfg.get('token'))}"
+        elif ctype == "xxtui":
+            detail = f"通道 {cfg.get('channel') or '默认'} · Token {_mask(cfg.get('token'))}"
+        else:
+            detail = ""
+        parts.append(f"{label}（{detail}）" if detail else label)
+    return "、".join(parts) if parts else "未配置通知渠道"
+
+
 def describe_scope(task: dict[str, Any]) -> str:
     scope = task.get("scope_type") or "today"
     if scope == "today":
@@ -454,17 +487,37 @@ def send_notification(settings, channel: dict[str, Any], notif: dict[str, Any]) 
     raise RuntimeError(f"不支持的通知渠道类型：{ctype}")
 
 
-def send_test_notification(settings, channel: dict[str, Any]) -> str:
+def send_test_notification(settings, notifier: dict[str, Any], name: str | None = None) -> str:
     now_text = now_naive().strftime("%Y-%m-%d %H:%M:%S")
-    subject = f"[Webhook Hub] 测试通知 - {channel.get('name') or channel.get('type')}"
-    body = f"渠道「{channel.get('name') or ''}」测试发送成功。\n发送时间：{now_text}"
+    label = name or CHANNEL_TYPES.get(notifier.get("type") or "", notifier.get("type") or "")
+    subject = f"[Webhook Hub] 测试通知 - {label}"
+    body = f"通知渠道「{label}」测试发送成功。\n发送时间：{now_text}"
     payload = {
         "event": "webhook_hub.test",
         "title": subject,
         "message": body,
         "sent_at": now_text,
     }
-    return send_notification(settings, channel, {"subject": subject, "body": body, "payload": payload})
+    return send_notification(settings, notifier, {"subject": subject, "body": body, "payload": payload})
+
+
+def send_test_task_notification(settings, task: dict[str, Any]) -> tuple[int, list[str]]:
+    """向任务自己配置的每条通知渠道发送测试通知，返回 (成功数, 失败说明列表)。"""
+    notifiers = [n for n in (task.get("notifiers") or []) if isinstance(n, dict) and n.get("type") in CHANNEL_TYPES]
+    if not notifiers:
+        raise RuntimeError("该任务还没有配置通知渠道")
+    ok_count = 0
+    failures: list[str] = []
+    for notifier in notifiers:
+        label = CHANNEL_TYPES.get(notifier.get("type") or "", notifier.get("type") or "")
+        try:
+            send_test_notification(settings, notifier, label)
+            ok_count += 1
+        except Exception as exc:  # noqa: BLE001
+            failures.append(f"{label}: {exc}")
+    if ok_count == 0:
+        raise RuntimeError("；".join(failures))
+    return ok_count, failures
 
 
 # ---------- 任务执行 ----------
@@ -524,26 +577,25 @@ def run_task(store, settings, task: dict[str, Any], now: datetime | None = None,
         display_fields = (session or {}).get("display_fields") or []
         notif = build_notification(task, session_name, window_start, window_end, evaluation, display_fields)
 
-        channels = []
-        for cid in task.get("channel_ids") or []:
-            getter = getattr(store, "get_channel", None)
-            channel = getter(cid) if callable(getter) else None
-            if channel and channel.get("enabled", True):
-                channels.append(channel)
+        channels = [
+            n for n in (task.get("notifiers") or [])
+            if isinstance(n, dict) and n.get("type") in CHANNEL_TYPES
+        ]
         if not channels:
-            msg = "没有可用的通知渠道（未选择或渠道已停用）"
+            msg = "该任务还没有配置通知渠道"
             _record_run(store, task_id, now_dt, "failed", msg)
             return {"status": "failed", "message": msg, "matched": evaluation["matched"], "notified": 0}
 
         ok_count = 0
         failures: list[str] = []
         for channel in channels:
+            label = CHANNEL_TYPES.get(channel.get("type") or "", channel.get("type") or "通知渠道")
             try:
                 send_notification(settings, channel, notif)
                 ok_count += 1
             except Exception as exc:  # noqa: BLE001
-                failures.append(f"{channel.get('name') or channel.get('type')}: {exc}")
-                log.warning("任务 %s 通知渠道 %s 发送失败: %s", task_id, channel.get("name"), exc)
+                failures.append(f"{label}: {exc}")
+                log.warning("任务 %s 通知渠道 %s 发送失败: %s", task_id, label, exc)
 
         if failures and ok_count == 0:
             status = "failed"

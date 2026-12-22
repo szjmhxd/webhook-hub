@@ -100,14 +100,24 @@ def _normalize_title(row: dict[str, Any] | None) -> dict[str, Any] | None:
     return item
 
 
-def _normalize_channel(row: dict[str, Any] | None) -> dict[str, Any] | None:
-    if row is None:
-        return None
-    item = dict(row)
-    item["enabled"] = bool(item.get("enabled"))
-    config = _parse_json_field(item.get("config"))
-    item["config"] = config if isinstance(config, dict) else {}
-    return item
+def _normalize_notifiers(raw: Any) -> list[dict[str, Any]]:
+    parsed = _parse_json_field(raw)
+    if not isinstance(parsed, list):
+        return []
+    result: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in parsed:
+        if not isinstance(item, dict):
+            continue
+        ctype = str(item.get("type") or "").strip()
+        if not ctype or ctype in seen:
+            continue
+        config = item.get("config")
+        if not isinstance(config, dict):
+            config = {}
+        seen.add(ctype)
+        result.append({"type": ctype, "config": config})
+    return result
 
 
 def _normalize_task(row: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -117,17 +127,7 @@ def _normalize_task(row: dict[str, Any] | None) -> dict[str, Any] | None:
     item["enabled"] = bool(item.get("enabled"))
     conditions = _parse_json_field(item.get("conditions"))
     item["conditions"] = [c for c in conditions if isinstance(c, dict)] if isinstance(conditions, list) else []
-    channel_ids = _parse_json_field(item.get("channel_ids"))
-    if isinstance(channel_ids, list):
-        parsed_ids = []
-        for cid in channel_ids:
-            try:
-                parsed_ids.append(int(cid))
-            except (TypeError, ValueError):
-                continue
-        item["channel_ids"] = parsed_ids
-    else:
-        item["channel_ids"] = []
+    item["notifiers"] = _normalize_notifiers(item.get("notifiers"))
     item["condition_logic"] = item.get("condition_logic") or "all"
     item["notify_when"] = item.get("notify_when") or "matched"
     item["scope_type"] = item.get("scope_type") or "today"
@@ -237,6 +237,46 @@ class Store:
                         "COMMENT '消息列表页突出展示的关键字段路径数组，如 [\"event\",\"result\"]' "
                         "AFTER read_dynamic_rule"
                     )
+                # 旧库升级：定时任务通知渠道从全局表迁移为每条任务自带 notifiers
+                cur.execute("SHOW COLUMNS FROM session_tasks LIKE 'notifiers'")
+                if not cur.fetchone():
+                    cur.execute(
+                        "ALTER TABLE session_tasks ADD COLUMN notifiers JSON NULL "
+                        "COMMENT '任务单独的通知渠道配置：[{type, config}]'"
+                    )
+                cur.execute("SHOW TABLES LIKE 'notify_channels'")
+                if cur.fetchone():
+                    cur.execute("SELECT id, type, config FROM notify_channels")
+                    channel_map: dict[int, dict[str, Any]] = {}
+                    for ch in cur.fetchall():
+                        cfg = _parse_json_field(ch.get("config"))
+                        channel_map[int(ch["id"])] = {
+                            "type": ch.get("type") or "",
+                            "config": cfg if isinstance(cfg, dict) else {},
+                        }
+                    cur.execute(
+                        "SELECT id, channel_ids, notifiers FROM session_tasks "
+                        "WHERE channel_ids IS NOT NULL AND channel_ids <> '[]'"
+                    )
+                    for task_row in cur.fetchall():
+                        if _normalize_notifiers(task_row.get("notifiers")):
+                            continue
+                        raw_ids = _parse_json_field(task_row.get("channel_ids"))
+                        if not isinstance(raw_ids, list):
+                            continue
+                        migrated = []
+                        for cid in raw_ids:
+                            try:
+                                item = channel_map.get(int(cid))
+                            except (TypeError, ValueError):
+                                item = None
+                            if item and item.get("type"):
+                                migrated.append(item)
+                        if migrated:
+                            cur.execute(
+                                "UPDATE session_tasks SET notifiers = %s WHERE id = %s",
+                                (json.dumps(migrated, ensure_ascii=False), task_row["id"]),
+                            )
 
     # ---------- 标题（titles） ----------
     def list_titles(self) -> list[dict[str, Any]]:
@@ -352,66 +392,6 @@ class Store:
                 )
                 cur.execute("DELETE FROM titles WHERE id = %s", (title_id,))
 
-    # ---------- 通知渠道（notify_channels） ----------
-    def list_channels(self) -> list[dict[str, Any]]:
-        with self._conn() as conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT * FROM notify_channels ORDER BY id ASC")
-                return [_normalize_channel(r) for r in cur.fetchall()]  # type: ignore[misc]
-
-    def get_channel(self, channel_id: int) -> dict[str, Any] | None:
-        with self._conn() as conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT * FROM notify_channels WHERE id = %s", (channel_id,))
-                return _normalize_channel(cur.fetchone())
-
-    def create_channel(self, data: dict[str, Any]) -> int:
-        now = now_naive()
-        config = data.get("config") or {}
-        with self._conn() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    INSERT INTO notify_channels (name, type, config, enabled, created_at, updated_at)
-                    VALUES (%s, %s, %s, %s, %s, %s)
-                    """,
-                    (
-                        data["name"],
-                        data["type"],
-                        json.dumps(config, ensure_ascii=False),
-                        int(bool(data.get("enabled", True))),
-                        now,
-                        now,
-                    ),
-                )
-                return int(cur.lastrowid)
-
-    def update_channel(self, channel_id: int, data: dict[str, Any]) -> None:
-        now = now_naive()
-        config = data.get("config") or {}
-        with self._conn() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    UPDATE notify_channels SET
-                      name = %s, type = %s, config = %s, enabled = %s, updated_at = %s
-                    WHERE id = %s
-                    """,
-                    (
-                        data["name"],
-                        data["type"],
-                        json.dumps(config, ensure_ascii=False),
-                        int(bool(data.get("enabled", True))),
-                        now,
-                        channel_id,
-                    ),
-                )
-
-    def delete_channel(self, channel_id: int) -> None:
-        with self._conn() as conn:
-            with conn.cursor() as cur:
-                cur.execute("DELETE FROM notify_channels WHERE id = %s", (channel_id,))
-
     # ---------- 会话定时任务（session_tasks） ----------
     def list_tasks(self, title: str | None = None, enabled_only: bool = False) -> list[dict[str, Any]]:
         where: list[str] = []
@@ -441,7 +421,7 @@ class Store:
                     """
                     INSERT INTO session_tasks
                       (title, name, enabled, cron_expr, scope_type, day_start_hour, scope_hours,
-                       condition_logic, conditions, notify_when, channel_ids, created_at, updated_at)
+                       condition_logic, conditions, notify_when, notifiers, created_at, updated_at)
                     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     (
@@ -455,7 +435,7 @@ class Store:
                         data.get("condition_logic") or "all",
                         json.dumps(data.get("conditions") or [], ensure_ascii=False),
                         data.get("notify_when") or "matched",
-                        json.dumps(data.get("channel_ids") or [], ensure_ascii=False),
+                        json.dumps(data.get("notifiers") or [], ensure_ascii=False),
                         now,
                         now,
                     ),
@@ -472,7 +452,7 @@ class Store:
                       title = %s, name = %s, enabled = %s, cron_expr = %s,
                       scope_type = %s, day_start_hour = %s, scope_hours = %s,
                       condition_logic = %s, conditions = %s, notify_when = %s,
-                      channel_ids = %s, updated_at = %s
+                      notifiers = %s, updated_at = %s
                     WHERE id = %s
                     """,
                     (
@@ -486,7 +466,7 @@ class Store:
                         data.get("condition_logic") or "all",
                         json.dumps(data.get("conditions") or [], ensure_ascii=False),
                         data.get("notify_when") or "matched",
-                        json.dumps(data.get("channel_ids") or [], ensure_ascii=False),
+                        json.dumps(data.get("notifiers") or [], ensure_ascii=False),
                         now,
                         task_id,
                     ),

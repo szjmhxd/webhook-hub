@@ -754,6 +754,13 @@ textarea.field { min-height: 112px; resize: vertical; font-family: var(--font-mo
 }
 .condition-row .field-group { margin-bottom: 0; }
 .condition-row .btn { min-height: 44px; }
+.notifier-block {
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--fill-2);
+  margin-bottom: var(--space-3);
+}
+.notifier-block .field-group:last-child { margin-bottom: 0; }
 
 /* ---------- 辅助 ---------- */
 .row-between { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
