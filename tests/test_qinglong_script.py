@@ -37,16 +37,38 @@ class FakeRequests:
         return self.response
 
 
-def test_match_keywords():
+def test_match_keywords(monkeypatch):
+    monkeypatch.delenv("WEBHOOK_KEYWORD_DAILY", raising=False)
+    monkeypatch.delenv("WEBHOOK_KEYWORD_CLAIMED", raising=False)
     assert reward.match_keywords({"body": "[daily.reward] 每日奖励：已领取"}) is True
     assert reward.match_keywords({"text_content": "daily.reward 已领取"}) is True
     assert reward.match_keywords({"body": "[daily.reward] 未领取"}) is False
     assert reward.match_keywords({"body": "今日奖励已领取"}) is False
 
 
-def test_today_business_start_is_4am():
+def test_match_keywords_supports_unicode_escaped_body(monkeypatch):
+    monkeypatch.setenv("WEBHOOK_KEYWORD_DAILY", "每日委托奖励")
+    monkeypatch.setenv("WEBHOOK_KEYWORD_CLAIMED", "已领取")
+    item = {
+        "body": r'{"message":"\u6bcf\u65e5\u59d4\u6258\u5956\u52b1\uff1a\u5df2\u9886\u53d6"}',
+        "text_content": "",
+    }
+    assert reward.match_keywords(item) is True
+    item["body"] = r'{"message":"\u6bcf\u65e5\u59d4\u6258\u5956\u52b1\uff1a\u672a\u9886\u53d6"}'
+    assert reward.match_keywords(item) is False
+
+
+def test_today_business_start_is_4am(monkeypatch):
+    monkeypatch.delenv("WEBHOOK_DAY_START_HOUR", raising=False)
     start = reward.today_business_start()
     assert (start.hour, start.minute, start.second) == (4, 0, 0)
+
+
+def test_day_start_hour_can_be_overridden(monkeypatch):
+    monkeypatch.setenv("WEBHOOK_DAY_START_HOUR", "0")
+    assert reward.today_business_start().hour == 0
+    monkeypatch.setenv("WEBHOOK_DAY_START_HOUR", "bad")
+    assert reward.today_business_start().hour == 4
 
 
 def test_fetch_from_api_builds_params_and_filters(monkeypatch):

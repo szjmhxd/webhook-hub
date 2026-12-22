@@ -21,6 +21,7 @@
   WEBHOOK_SOURCE           来源标题，默认 bettergi
   WEBHOOK_KEYWORD_DAILY    关键字 1，默认 daily.reward（同时匹配 [daily.reward]）
   WEBHOOK_KEYWORD_CLAIMED  关键字 2，默认 已领取
+  WEBHOOK_DAY_START_HOUR   业务日界小时，默认 4（填 0 表示自然日 0 点起算）
   XXXTUI_SMTP_SERVER       默认 smtp.163.com
   XXXTUI_SMTP_PORT         默认 465
   XXXTUI_MAIL_USER         发件邮箱地址
@@ -35,6 +36,7 @@
 import argparse
 import logging
 import os
+import re
 import smtplib
 import sys
 import time
@@ -87,16 +89,38 @@ def env(name, default=""):
     return (os.environ.get(name) or default).strip()
 
 
+def day_start_hour():
+    """业务日界小时（默认 4 点，可用 WEBHOOK_DAY_START_HOUR 修改，0 表示自然日 0 点）"""
+    raw = env("WEBHOOK_DAY_START_HOUR", "4")
+    try:
+        hour = int(raw)
+    except ValueError:
+        return 4
+    return hour if 0 <= hour <= 23 else 4
+
+
 def today_business_start():
-    """今日 04:00 业务日界（Asia/Shanghai）"""
-    return now().replace(hour=4, minute=0, second=0, microsecond=0)
+    """今日业务日界（默认 04:00，Asia/Shanghai）"""
+    return now().replace(hour=day_start_hour(), minute=0, second=0, microsecond=0)
+
+
+_UNICODE_ESCAPE_RE = re.compile(r"\\u([0-9a-fA-F]{4})")
+
+
+def decode_unicode_escapes(text):
+    """把 JSON 里的 \\uXXXX 转义还原成字符，避免 BetterGI 等发送端转义中文导致关键字匹配失败。"""
+    if not text or "\\u" not in text:
+        return text or ""
+    return _UNICODE_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), text)
 
 
 def match_keywords(item):
-    """内容同时包含两个关键字才算命中（text_content 与 body 任一满足即可）"""
+    """内容同时包含两个关键字才算命中（原始内容或解码 \\uXXXX 后的内容任一满足即可）"""
     kw1 = env("WEBHOOK_KEYWORD_DAILY", "daily.reward")
     kw2 = env("WEBHOOK_KEYWORD_CLAIMED", "已领取")
-    content = (item.get("text_content") or "") + "\n" + (item.get("body") or "")
+    parts = [item.get("text_content") or "", item.get("body") or ""]
+    decoded = [decode_unicode_escapes(part) for part in parts]
+    content = "\n".join(parts + decoded)
     return kw1 in content and kw2 in content
 
 
@@ -164,14 +188,9 @@ def fetch_from_mysql(today_4am, now_dt):
     if not host or not user:
         raise RuntimeError("缺少环境变量 WEBHOOK_MYSQL_HOST / WEBHOOK_MYSQL_USER")
 
-    kw1 = env("WEBHOOK_KEYWORD_DAILY", "daily.reward")
-    kw2 = env("WEBHOOK_KEYWORD_CLAIMED", "已领取")
     source = env("WEBHOOK_SOURCE", "bettergi")
 
-    def like_value(kw):
-        escaped = kw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        return f"%{escaped}%"
-
+    # 不把关键字放进 SQL：发送端可能把中文写成 \uXXXX 转义，交给本地解码后再匹配
     conn = pymysql.connect(
         host=host,
         port=port,
@@ -189,12 +208,10 @@ def fetch_from_mysql(today_4am, now_dt):
                 """
                 SELECT id, source, received_at, body, text_content FROM messages
                 WHERE source = %s AND received_at >= %s AND received_at <= %s
-                  AND (text_content LIKE %s OR body LIKE %s)
-                  AND (text_content LIKE %s OR body LIKE %s)
                 ORDER BY received_at DESC, id DESC
                 LIMIT 500
                 """,
-                (source, today_4am, now_dt, like_value(kw1), like_value(kw1), like_value(kw2), like_value(kw2)),
+                (source, today_4am, now_dt),
             )
             return list(cur.fetchall())
     finally:
@@ -202,7 +219,7 @@ def fetch_from_mysql(today_4am, now_dt):
 
 
 def has_daily_reward():
-    """查询今日 4 点后是否存在「每日奖励：已领取」记录"""
+    """查询今日业务日界（默认 4 点）后是否存在同时包含两个关键字的消息"""
     now_dt = now()
     today_4am = today_business_start()
     mode = env("WEBHOOK_DATA_MODE", "api").lower()
@@ -219,10 +236,10 @@ def has_daily_reward():
     else:
         raise RuntimeError(f"未知的 WEBHOOK_DATA_MODE: {mode}（可选 api / mysql）")
 
-    # 本地再按时间与关键字过滤一遍，避免服务端筛选差异
+    # 本地再按时间与关键字过滤一遍（兼容 \uXXXX 转义），避免服务端筛选差异
     matched = [r for r in records if match_keywords(r)]
     if matched:
-        log.info(f"找到 {len(matched)} 条「每日奖励：已领取」记录")
+        log.info(f"找到 {len(matched)} 条符合条件的奖励领取记录")
         for row in matched[:5]:
             log.info(f"  id={row.get('id')} | {row.get('received_at')} | {str(row.get('body') or '')[:60]}")
         return True
@@ -247,7 +264,12 @@ def send_email_alert(subject=None, body=None):
 
     if body is None:
         today = now().strftime("%Y-%m-%d")
-        body = f"今日（{today}）4点后未检测到「每日奖励：已领取」记录，请及时检查！"
+        kw1 = env("WEBHOOK_KEYWORD_DAILY", "daily.reward")
+        kw2 = env("WEBHOOK_KEYWORD_CLAIMED", "已领取")
+        body = (
+            f"今日（{today}）{day_start_hour()} 点后未检测到同时包含「{kw1}」与「{kw2}」的消息记录，"
+            "请及时检查！"
+        )
     msg.attach(MIMEText(body, "plain", "utf-8"))
 
     try:
@@ -271,7 +293,7 @@ def run_check():
     if has_reward:
         log.info("已有记录，无需提醒")
     else:
-        log.info("今日4点后未找到「每日奖励：已领取」记录，发送邮件提醒...")
+        log.info("检查范围内未找到符合条件的奖励领取记录，发送邮件提醒...")
         send_email_alert()
 
 

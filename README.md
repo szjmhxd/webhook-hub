@@ -36,7 +36,7 @@ app/
   static/            app.css / app.js
 sql/schema.sql       表结构（启动时也会自动 CREATE TABLE IF NOT EXISTS）
 qinglong/            青龙每日奖励检查脚本
-tests/               pytest 自动化测试（65 项）
+tests/               pytest 自动化测试（67 项）
 ```
 
 ## 快速开始（NAS / Docker）
@@ -197,20 +197,24 @@ curl -H "X-Read-Token: <该会话的查询Token>" \
 脚本：`qinglong/check_daily_reward.py`（已同步到 `E:\learn\青龙\daily-reward-check\check_daily_reward_ql.py`）。
 
 - Cron：`0 9 * * *`（每天 9 点，Asia/Shanghai）。
-- 业务日界：今日 04:00 至脚本运行时刻；来源 `bettergi`，内容同时包含 `daily.reward` 与 `已领取`。
+- 业务日界：默认今日 04:00 至脚本运行时刻（可用 `WEBHOOK_DAY_START_HOUR=0` 改为自然日 0 点）；来源 `bettergi`，内容同时包含两个配置的关键字（默认 `daily.reward` 与 `已领取`）。
+- 匹配同时识别原始文本和 JSON 中的 `\uXXXX` 转义中文（BetterGI 发送中文可能被转义）。
 - 有记录 → 日志「已有记录，无需提醒」，不发邮件；无记录 → 发送未领取提醒；脚本异常 → 发送失败告警邮件并打印堆栈。
+
+示例：提醒内容为「每日委托奖励：已领取」时，设置 `WEBHOOK_KEYWORD_DAILY=每日委托奖励`、`WEBHOOK_KEYWORD_CLAIMED=已领取`。
 
 ### 青龙环境变量
 
 | 变量 | 必填 | 默认 | 说明 |
 |---|---|---|---|
 | `WEBHOOK_DATA_MODE` | 否 | `api` | `api`（HTTP 只读 API）或 `mysql`（直连 MySQL，需 `pip3 install pymysql`） |
-| `WEBHOOK_API_BASE` | api 模式 | `http://host.docker.internal:8787` | Webhook Hub 地址 |
+| `WEBHOOK_API_BASE` | api 模式 | `http://host.docker.internal:8787` | Webhook Hub 地址（青龙容器里建议填 `http://192.168.10.77:8787`） |
 | `WEBHOOK_READ_TOKEN` | api 模式 | — | 全局 `READ_API_TOKEN` 或对应会话的独立查询 Token |
 | `WEBHOOK_MYSQL_HOST/PORT/USER/PASSWORD/DATABASE` | mysql 模式 | 端口 3306 / 库 `webhook_hub` | 只读账号（`webhook_ro`） |
 | `WEBHOOK_SOURCE` | 否 | `bettergi` | 来源会话 |
-| `WEBHOOK_KEYWORD_DAILY` | 否 | `daily.reward` | 关键字 1（同时匹配 `[daily.reward]`） |
+| `WEBHOOK_KEYWORD_DAILY` | 否 | `daily.reward` | 关键字 1（默认同时匹配 `[daily.reward]`）；每日委托奖励场景填 `每日委托奖励` |
 | `WEBHOOK_KEYWORD_CLAIMED` | 否 | `已领取` | 关键字 2 |
+| `WEBHOOK_DAY_START_HOUR` | 否 | `4` | 业务日界小时，`0` 表示自然日 0 点起算 |
 | `XXXTUI_SMTP_SERVER` / `XXXTUI_SMTP_PORT` | 否 | `smtp.163.com` / `465` | SMTP 配置 |
 | `XXXTUI_MAIL_USER` / `XXXTUI_MAIL_PASS` | 是（密码） | 发件人默认 `zlzzz122@163.com` | 发件邮箱与授权码（**仓库内不保存授权码**，本地青龙脚本保留了原默认值） |
 | `XXXTUI_MAIL_TO` | 否 | `1554764876@qq.com` | 收件人，逗号分隔 |
@@ -224,7 +228,7 @@ curl -H "X-Read-Token: <该会话的查询Token>" \
 ```bash
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
-.venv\Scripts\python.exe -m pytest -q        # 65 passed
+.venv\Scripts\python.exe -m pytest -q        # 67 passed
 ```
 
 本地不带 `.env` 也可直接运行 `python -m app` 查看 `/healthz` 与登录页（数据库不可用时接口会明确报错，恢复后自动重连）。
