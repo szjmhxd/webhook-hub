@@ -87,6 +87,12 @@
                value="{{ values.scope_hours }}" inputmode="numeric">
         <span class="field-hint">从当前时间往前回溯的小时数。</span>
       </div>
+      <div class="field-group" id="scope-recent-min-section">
+        <label class="field-label" for="f-scope-minutes">最近 N 分钟</label>
+        <input class="field" id="f-scope-minutes" name="scope_minutes" type="number" min="1" max="10080" step="1"
+               value="{{ values.scope_minutes }}" inputmode="numeric">
+        <span class="field-hint">从当前时间往前回溯的分钟数，适合心跳/静默监控（如每 5 分钟检查最近 10 分钟有无消息）。</span>
+      </div>
     </div>
     <span class="field-hint">「全部历史」不限制起始时间，只限制结束时间为当前时间。</span>
   </section>

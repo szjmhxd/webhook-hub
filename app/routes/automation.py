@@ -105,6 +105,7 @@ def _task_values(task: dict | None = None, submitted: dict | None = None) -> dic
         "scope_type": row.get("scope_type") or "today",
         "day_start_hour": str(row.get("day_start_hour") if row.get("day_start_hour") is not None else 4),
         "scope_hours": str(row.get("scope_hours") or 24),
+        "scope_minutes": str(row.get("scope_minutes") or 10),
         "condition_logic": row.get("condition_logic") or "all",
         "notify_when": row.get("notify_when") or "matched",
         "conditions": [
@@ -170,6 +171,7 @@ def _submitted_task_values(form) -> dict:
         "scope_type": str(form.get("scope_type") or "today"),
         "day_start_hour": str(form.get("day_start_hour") or "4").strip(),
         "scope_hours": str(form.get("scope_hours") or "24").strip(),
+        "scope_minutes": str(form.get("scope_minutes") or "10").strip(),
         "condition_logic": str(form.get("condition_logic") or "all"),
         "notify_when": str(form.get("notify_when") or "matched"),
         "conditions": conditions,
@@ -325,6 +327,12 @@ def _parse_and_validate_task(form, existing: dict | None, titles: list[dict]):
         scope_hours = -1
     if scope_hours < 1 or scope_hours > 8760:
         errors.append("回溯小时数需为 1~8760 的整数。")
+    try:
+        scope_minutes = int(values["scope_minutes"])
+    except ValueError:
+        scope_minutes = -1
+    if scope_type == "recent_min" and (scope_minutes < 1 or scope_minutes > 10080):
+        errors.append("回溯分钟数需为 1~10080 的整数。")
 
     logic = values["condition_logic"]
     if logic not in ("all", "any"):
@@ -371,6 +379,7 @@ def _parse_and_validate_task(form, existing: dict | None, titles: list[dict]):
         "scope_type": scope_type,
         "day_start_hour": day_start_hour if day_start_hour >= 0 else 4,
         "scope_hours": scope_hours if scope_hours >= 1 else 24,
+        "scope_minutes": scope_minutes if scope_type == "recent_min" else None,
         "condition_logic": logic,
         "conditions": conditions,
         "notify_when": notify_when,

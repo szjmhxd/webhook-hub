@@ -179,6 +179,8 @@ def _normalize_task(row: dict[str, Any] | None) -> dict[str, Any] | None:
     item["scope_type"] = item.get("scope_type") or "today"
     item["day_start_hour"] = int(item.get("day_start_hour") if item.get("day_start_hour") is not None else 4)
     item["scope_hours"] = int(item.get("scope_hours") if item.get("scope_hours") is not None else 24)
+    minutes = item.get("scope_minutes")
+    item["scope_minutes"] = int(minutes) if minutes is not None else None
     return item
 
 
@@ -297,6 +299,16 @@ class Store:
                     cur.execute(
                         "ALTER TABLE session_tasks ADD COLUMN notifiers JSON NULL "
                         "COMMENT '任务单独的通知渠道配置：[{type, config}]'"
+                    )
+                # 旧库升级：定时任务支持「最近 N 分钟」窗口（心跳/静默监控）
+                cur.execute("SHOW COLUMNS FROM session_tasks LIKE 'scope_minutes'")
+                if not cur.fetchone():
+                    cur.execute(
+                        "ALTER TABLE session_tasks "
+                        "MODIFY COLUMN scope_type ENUM('today','recent','recent_min','all') "
+                        "NOT NULL DEFAULT 'today' COMMENT '查询时间范围', "
+                        "ADD COLUMN scope_minutes INT NULL COMMENT 'recent_min 模式回溯分钟数' "
+                        "AFTER scope_hours"
                     )
                 cur.execute("SHOW TABLES LIKE 'notify_channels'")
                 if cur.fetchone():
@@ -490,8 +502,9 @@ class Store:
                     """
                     INSERT INTO session_tasks
                       (title, name, enabled, cron_expr, scope_type, day_start_hour, scope_hours,
-                       condition_logic, conditions, notify_when, notifiers, created_at, updated_at)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                       scope_minutes, condition_logic, conditions, notify_when, notifiers,
+                       created_at, updated_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     (
                         data["title"],
@@ -501,6 +514,7 @@ class Store:
                         data.get("scope_type") or "today",
                         int(data.get("day_start_hour") if data.get("day_start_hour") is not None else 4),
                         int(data.get("scope_hours") or 24),
+                        int(data["scope_minutes"]) if data.get("scope_minutes") else None,
                         data.get("condition_logic") or "all",
                         json.dumps(data.get("conditions") or [], ensure_ascii=False),
                         data.get("notify_when") or "matched",
@@ -520,6 +534,7 @@ class Store:
                     UPDATE session_tasks SET
                       title = %s, name = %s, enabled = %s, cron_expr = %s,
                       scope_type = %s, day_start_hour = %s, scope_hours = %s,
+                      scope_minutes = %s,
                       condition_logic = %s, conditions = %s, notify_when = %s,
                       notifiers = %s, updated_at = %s
                     WHERE id = %s
@@ -532,6 +547,7 @@ class Store:
                         data.get("scope_type") or "today",
                         int(data.get("day_start_hour") if data.get("day_start_hour") is not None else 4),
                         int(data.get("scope_hours") or 24),
+                        int(data["scope_minutes"]) if data.get("scope_minutes") else None,
                         data.get("condition_logic") or "all",
                         json.dumps(data.get("conditions") or [], ensure_ascii=False),
                         data.get("notify_when") or "matched",

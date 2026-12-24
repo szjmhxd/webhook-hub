@@ -19,6 +19,7 @@ from app.task_engine import (
     build_notification,
     compute_window,
     describe_notifiers,
+    describe_scope,
     evaluate_task,
     run_due_tasks,
     run_task,
@@ -106,6 +107,7 @@ class FakeTaskStore:
             "scope_type": data.get("scope_type", "today"),
             "day_start_hour": data.get("day_start_hour", 4),
             "scope_hours": data.get("scope_hours", 24),
+            "scope_minutes": data.get("scope_minutes"),
             "conditions": list(data.get("conditions") or []),
             "notifiers": list(data.get("notifiers") or []),
         })
@@ -240,6 +242,9 @@ def test_compute_window_today_recent_all():
     assert start2 == datetime(2026, 12, 21, 4, 0)
     recent, _ = compute_window({"scope_type": "recent", "scope_hours": 6}, now)
     assert recent == now - timedelta(hours=6)
+    recent_min, _ = compute_window({"scope_type": "recent_min", "scope_minutes": 10}, now)
+    assert recent_min == now - timedelta(minutes=10)
+    assert describe_scope({"scope_type": "recent_min", "scope_minutes": 10}) == "最近 10 分钟"
     all_start, _ = compute_window({"scope_type": "all"}, now)
     assert all_start is None
 
@@ -568,6 +573,7 @@ def _base_task_data(token: str, **extra):
         "scope_type": "today",
         "day_start_hour": "4",
         "scope_hours": "24",
+        "scope_minutes": "10",
         "condition_logic": "all",
         "cond_type": ["keyword", "keyword"],
         "cond_path": ["", ""],
@@ -881,3 +887,25 @@ def test_task_validation_cron_and_notifier_fields():
     assert default_ok.status_code == 303
     default_cfg = store.tasks[-1]["notifiers"][0]["config"]
     assert default_cfg == {"token": "xt-default", "api_base": "https://www.xxtui.com", "channel": ""}
+
+def test_task_scope_recent_minutes_saved_and_validated():
+    client, store, _settings = make_client()
+    login(client)
+    page = client.get("/admin/tasks/new?title=bettergi")
+    assert "最近 N 分钟" in page.text and 'name="scope_minutes"' in page.text
+    token = csrf_from(page.text)
+
+    bad = client.post("/admin/tasks/new", data=_base_task_data(
+        token, scope_type="recent_min", scope_minutes="0",
+        notify_types=["email"], **_email_fields()), follow_redirects=False)
+    assert bad.status_code == 400 and "回溯分钟数需为 1~10080 的整数" in bad.text
+
+    ok = client.post("/admin/tasks/new", data=_base_task_data(
+        token, scope_type="recent_min", scope_minutes="10",
+        notify_types=["email"], **_email_fields()), follow_redirects=False)
+    assert ok.status_code == 303
+    task = store.tasks[0]
+    assert task["scope_type"] == "recent_min" and task["scope_minutes"] == 10
+
+    listed = client.get("/admin/tasks")
+    assert "最近 10 分钟" in listed.text

@@ -50,6 +50,7 @@ CONDITION_TYPES = {
 SCOPE_TYPES = {
     "today": "今日业务日界起",
     "recent": "最近 N 小时",
+    "recent_min": "最近 N 分钟",
     "all": "全部历史",
 }
 NOTIFY_WHEN = {
@@ -157,6 +158,8 @@ def describe_scope(task: dict[str, Any]) -> str:
         return f"今日 {int(task.get('day_start_hour') if task.get('day_start_hour') is not None else 4):02d}:00 起"
     if scope == "recent":
         return f"最近 {int(task.get('scope_hours') or 24)} 小时"
+    if scope == "recent_min":
+        return f"最近 {int(task.get('scope_minutes') or 10)} 分钟"
     return "全部历史"
 
 
@@ -172,6 +175,9 @@ def compute_window(task: dict[str, Any], now: datetime) -> tuple[datetime | None
     if scope == "recent":
         hours = max(1, int(task.get("scope_hours") or 24))
         return now - timedelta(hours=hours), now
+    if scope == "recent_min":
+        minutes = max(1, int(task.get("scope_minutes") or 10))
+        return now - timedelta(minutes=minutes), now
     return None, now
 
 

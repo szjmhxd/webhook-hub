@@ -210,8 +210,10 @@
     if (!checked) return;
     var todayBox = document.getElementById("scope-today-section");
     var recentBox = document.getElementById("scope-recent-section");
+    var recentMinBox = document.getElementById("scope-recent-min-section");
     if (todayBox) todayBox.classList.toggle("hidden", checked.value !== "today");
     if (recentBox) recentBox.classList.toggle("hidden", checked.value !== "recent");
+    if (recentMinBox) recentMinBox.classList.toggle("hidden", checked.value !== "recent_min");
   }
   document.querySelectorAll('input[name="scope_type"]').forEach(function (input) {
     input.addEventListener("change", syncScopeSections);
