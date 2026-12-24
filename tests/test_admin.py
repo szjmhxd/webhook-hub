@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
-from app.message_view import body_has_image, clean_summary, extract_key_fields
+from app.message_view import body_has_image, clean_summary, extract_images, extract_key_fields
 
 SECRET = "s" * 32
 PASSWORD = "admin-pass-123"
@@ -34,7 +34,16 @@ class FakeAdminStore:
         return self.titles
 
     def list_messages(
-        self, *, source=None, since=None, until=None, keyword=None, page=1, per_page=20, fields_by_source=None
+        self,
+        *,
+        source=None,
+        since=None,
+        until=None,
+        keyword=None,
+        page=1,
+        per_page=20,
+        fields_by_source=None,
+        image_fields_by_source=None,
     ):
         rows = self.messages
         if source:
@@ -53,7 +62,14 @@ class FakeAdminStore:
             item = dict(m)
             summary = (m.get("text_content") or m.get("body") or "")[:200]
             item["summary"] = clean_summary(summary)
-            item["has_image"] = body_has_image(m.get("body") or "")
+            image_fields = (image_fields_by_source or {}).get(m["source"]) or []
+            if image_fields:
+                images = extract_images(m.get("body") or "", image_fields)
+                item["has_image"] = bool(images)
+                item["image_items"] = [{"index": i, "field": img["field"]} for i, img in enumerate(images)]
+            else:
+                item["has_image"] = body_has_image(m.get("body") or "")
+                item["image_items"] = [{"index": 0, "field": ""}] if item["has_image"] else []
             fields = (fields_by_source or {}).get(m["source"]) or []
             item["key_fields"] = extract_key_fields(m.get("body") or "", fields, max_len=160)
             page_rows.append(item)
@@ -261,6 +277,74 @@ def test_message_detail_and_endpoint_show_embedded_image():
 
     assert client.get("/admin/messages/3/images/1").status_code == 404
     assert TestClient(client.app).get("/admin/messages/3/images/0").status_code == 401
+
+
+def test_message_image_fields_show_multiple_images_together():
+    import base64
+
+    jpeg_bytes = b"\xff\xd8\xff\xe0" + b"\x00" * 120
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 100
+    jpeg_b64 = base64.b64encode(jpeg_bytes).decode("ascii")
+    png_uri = "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii")
+    body = json.dumps(
+        {
+            "screenshot": jpeg_b64,
+            "extra": {"pic": png_uri},
+            "ignored": jpeg_b64,
+        }
+    )
+    now = datetime.now()
+    messages = [
+        {
+            "id": 11,
+            "source": "bettergi",
+            "received_at": now,
+            "method": "POST",
+            "content_type": "application/json",
+            "remote_ip": "192.168.1.20",
+            "body": body,
+            "text_content": body,
+        }
+    ]
+    titles = [
+        {
+            "id": 1,
+            "title": "bettergi",
+            "display_name": "BetterGI",
+            "display_fields": ["screenshot"],
+            "image_fields": ["screenshot", "extra.pic"],
+        }
+    ]
+    client, _ = make_client(titles=titles, messages=messages)
+    login(client)
+
+    page = client.get("/admin")
+    assert page.status_code == 200
+    assert "/admin/messages/11/images/0" in page.text
+    assert "/admin/messages/11/images/1" in page.text
+    assert "/admin/messages/11/images/2" not in page.text
+    assert page.text.count('class="msg-thumb"') == 2
+    # 图片字段被单独配置，关键字段里只保留关键字段（图片不会被当关键字段展示）
+    assert "msg-fields" in page.text
+
+    detail = client.get("/admin/messages/11")
+    assert detail.status_code == 200
+    assert "内嵌图片（2）" in detail.text
+    assert "图片字段：screenshot、extra.pic" in detail.text
+    assert "/admin/messages/11/images/0" in detail.text
+    assert "/admin/messages/11/images/1" in detail.text
+
+    first = client.get("/admin/messages/11/images/0")
+    second = client.get("/admin/messages/11/images/1")
+    assert first.status_code == 200 and first.content == jpeg_bytes
+    assert second.status_code == 200 and second.content == png_bytes
+    assert client.get("/admin/messages/11/images/2").status_code == 404
+
+    # 只配置一个图片字段时，不会显示其他未配置字段里的图片
+    titles[0]["image_fields"] = ["extra.pic"]
+    page2 = client.get("/admin")
+    assert "/admin/messages/11/images/0" in page2.text
+    assert "/admin/messages/11/images/1" not in page2.text
 
 
 def test_message_list_and_detail_show_key_fields_per_session():

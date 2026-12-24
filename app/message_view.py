@@ -13,6 +13,22 @@ MAX_IMAGE_BYTES = 8 * 1024 * 1024
 _DATA_URI_RE = re.compile(r"^data:image/(png|jpeg|jpg|gif|webp);base64,(.+)$", re.IGNORECASE | re.DOTALL)
 _RAW_IMAGE_PREFIXES = ("/9j/", "iVBORw0KGgo", "R0lGOD", "UklGR")
 _B64_RUN_RE = re.compile(r"[A-Za-z0-9+/]{80,}={0,2}")
+_PURE_B64_RE = re.compile(r"^[A-Za-z0-9+/]+={0,2}$")
+
+
+def looks_like_image_head(head: str) -> bool:
+    """用于列表页快速判断字段值是否是内嵌图片：自动识别 data URI 前缀或无前缀裸 base64。"""
+    if not head:
+        return False
+    text = head.strip()
+    if not text:
+        return False
+    if text.startswith("data:image/"):
+        lowered = text.lower()
+        return ";base64," in lowered and any(
+            lowered.startswith(f"data:image/{fmt};base64,") for fmt in ("png", "jpeg", "jpg", "gif", "webp")
+        )
+    return text.startswith(_RAW_IMAGE_PREFIXES)
 
 
 def sniff_image_mime(data: bytes) -> str | None:
@@ -42,11 +58,14 @@ def decode_image_value(value: str) -> tuple[bytes, str] | None:
             return None
         b64 = match.group(2)
     else:
-        if len(text) < 64 or not text.startswith(_RAW_IMAGE_PREFIXES):
+        # 没有 data URI 前缀时也自动按裸 base64 尝试；是否真是图片由文件头识别兜底。
+        if len(text) < 64:
             return None
         b64 = text
     b64 = re.sub(r"\s+", "", b64)
-    if len(b64) > MAX_IMAGE_BYTES * 4 // 3 + 16:
+    if not b64 or len(b64) > MAX_IMAGE_BYTES * 4 // 3 + 16:
+        return None
+    if not _PURE_B64_RE.match(b64):
         return None
     try:
         raw = base64.b64decode(b64, validate=True)
@@ -74,8 +93,12 @@ def _walk_images(node: Any, path: str, results: list[dict]) -> None:
             results.append({"field": path or "body", "mime": mime, "size": len(raw), "bytes": raw})
 
 
-def extract_images(body_text: str | None) -> list[dict]:
-    """从 JSON 消息体中提取内嵌图片，返回 [{field, mime, size, bytes}]。"""
+def extract_images(body_text: str | None, fields: list[str] | None = None) -> list[dict]:
+    """从 JSON 消息体中提取内嵌图片，返回 [{field, mime, size, bytes}]。
+
+    fields 为空时自动扫描整条消息；配置了图片字段时只按顺序提取这些字段里的图片
+    （字段值可以是单张图片字符串，也可以是图片数组/对象，支持多个字段多张图一起返回）。
+    """
     if not body_text:
         return []
     try:
@@ -83,7 +106,17 @@ def extract_images(body_text: str | None) -> list[dict]:
     except (ValueError, TypeError):
         return []
     results: list[dict] = []
-    _walk_images(obj, "", results)
+    clean_fields = split_display_fields(fields) if fields else []
+    if clean_fields:
+        for field in clean_fields:
+            if len(results) >= MAX_IMAGES:
+                break
+            found, value = get_json_path(obj, field)
+            if not found or value is None:
+                continue
+            _walk_images(value, field, results)
+    else:
+        _walk_images(obj, "", results)
     return results
 
 
@@ -154,6 +187,21 @@ def validate_display_fields(raw: Any) -> tuple[list[str], str | None]:
 
 
 def format_display_fields(fields: Any) -> str:
+    return ", ".join(split_display_fields(fields))
+
+
+def validate_image_fields(raw: Any) -> tuple[list[str], str | None]:
+    """校验图片字段配置；返回 (字段列表, 错误文案)。"""
+    fields = split_display_fields(raw)
+    if len(fields) > MAX_FIELDS:
+        return fields, f"图片字段最多填写 {MAX_FIELDS} 个。"
+    for name in fields:
+        if len(name) > 64 or not _FIELD_NAME_RE.match(name):
+            return fields, f"图片字段「{name}」格式无效，只能使用字母、数字、下划线、短横线、点号和中文。"
+    return fields, None
+
+
+def format_image_fields(fields: Any) -> str:
     return ", ".join(split_display_fields(fields))
 
 

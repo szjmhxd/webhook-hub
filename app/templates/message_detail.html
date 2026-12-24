@@ -60,6 +60,7 @@
 {% if images %}
 <p class="list-section-header">内嵌图片（{{ images|length }}）</p>
 <section class="card" aria-label="内嵌图片">
+  <p class="field-hint mb-3">{% if image_fields %}图片字段：{{ image_fields|join('、') }}{% else %}未配置图片字段，自动扫描整条消息中的内嵌图片。{% endif %}</p>
   <div class="image-grid">
     {% for img in images %}
     <figure class="image-card">

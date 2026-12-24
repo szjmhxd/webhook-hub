@@ -106,6 +106,22 @@ def test_list_messages_sql_survives_pymysql_percent_formatting(monkeypatch):
             assert "LIKE '%data:image/%'" in rendered
 
 
+def test_list_messages_with_image_fields_sql_survives_percent_formatting(monkeypatch):
+    store, log = _store_with_capture(monkeypatch)
+    rows, total = store.list_messages(
+        source="bettergi",
+        image_fields_by_source={"bettergi": ["screenshot", "extra.pic"]},
+    )
+    assert total == 1
+    assert rows[0]["image_items"] == []
+    assert len(log) == 2
+    for sql, params in log:
+        rendered = _assert_pymysql_format_ok(sql, params)
+        if rendered and "imt_0" in rendered:
+            assert "JSON_TYPE" in rendered
+            assert "JSON_LENGTH" in rendered
+
+
 def test_list_messages_full_sql_survives_pymysql_percent_formatting(monkeypatch):
     store, log = _store_with_capture(monkeypatch)
     store.list_messages_full(source="bettergi", keyword="a%b", limit=10)

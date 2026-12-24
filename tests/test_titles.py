@@ -366,6 +366,27 @@ def test_title_read_token_modes():
     assert anon.get(f"/admin/titles/{row['id']}/reveal-read-token").status_code == 401
 
 
+def test_title_image_fields_settings():
+    client, store = make_client()
+    login(client)
+
+    resp = create_static_title(client, title="pics", image_fields="screenshot, extra.pic ，screenshot")
+    assert resp.status_code == 303
+    assert store.titles[0]["image_fields"] == ["screenshot", "extra.pic"]
+    page = client.get("/admin/titles")
+    assert "图片字段：screenshot、extra.pic" in page.text
+    edit = client.get(f"/admin/titles/{store.titles[0]['id']}/edit")
+    assert 'value="screenshot, extra.pic"' in edit.text
+
+    bad = create_static_title(client, title="bad-pic", image_fields="screenshot, bad field")
+    assert bad.status_code == 400
+    assert "图片字段" in bad.text and "格式无效" in bad.text
+    too_many = create_static_title(client, title="too-many-pic", image_fields=", ".join(f"p{i}" for i in range(13)))
+    assert too_many.status_code == 400
+    assert "图片字段最多填写 12 个" in too_many.text
+    assert len(store.titles) == 1
+
+
 def test_title_display_fields_settings():
     client, store = make_client()
     login(client)

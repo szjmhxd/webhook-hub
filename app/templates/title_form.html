@@ -198,7 +198,12 @@
       {% if suggested_fields %}
       <span class="field-hint">最近一条消息包含的字段：<span class="mono">{{ suggested_fields|join('、') }}</span></span>
       {% endif %}
-      <span class="field-hint">消息里内嵌的图片（data URI 或裸 base64）会自动在列表显示缩略图、详情页显示原图，无需额外配置。</span>
+    </div>
+    <div class="field-group">
+      <label class="field-label" for="f-image-fields">图片字段</label>
+      <input class="field field--mono" id="f-image-fields" name="image_fields" type="text"
+             value="{{ values.image_fields }}" placeholder="如：screenshot, extra.pic" autocomplete="off" spellcheck="false">
+      <span class="field-hint">填写消息中存放图片的 JSON 字段名（用逗号分隔，最多 12 个），可同时配置多个字段，多个字段里的多张图片会按顺序一起显示在消息列表缩略图和详情页；支持点路径和数组下标如 data.items.0.img。自动识别带 data:image/...;base64 前缀或裸 base64 的字段值，留空时自动扫描整条消息里的所有内嵌图片。</span>
     </div>
   </section>
 

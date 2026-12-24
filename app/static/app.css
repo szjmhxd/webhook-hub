@@ -429,6 +429,14 @@ h1, h2, h3, p { margin: 0; }
   white-space: nowrap;
   max-width: 260px;
 }
+.msg-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  justify-content: flex-end;
+  max-width: 152px;
+  flex-shrink: 0;
+}
 .msg-thumb {
   width: 48px;
   height: 48px;

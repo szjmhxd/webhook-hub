@@ -13,7 +13,13 @@ from dbutils.pooled_db import PooledDB
 from pymysql.cursors import DictCursor
 
 from .config import Settings
-from .message_view import clean_summary, format_field_value, split_display_fields
+from .message_view import (
+    MAX_IMAGES,
+    clean_summary,
+    format_field_value,
+    looks_like_image_head,
+    split_display_fields,
+)
 from .timeutil import now_naive
 
 log = logging.getLogger("webhook_hub.db")
@@ -36,6 +42,7 @@ TITLE_FIELDS = (
     "read_token",
     "read_dynamic_rule",
     "display_fields",
+    "image_fields",
 )
 
 
@@ -93,6 +100,11 @@ def _normalize_title(row: dict[str, Any] | None) -> dict[str, Any] | None:
         item["display_fields"] = [str(x) for x in display_fields if str(x).strip()]
     else:
         item["display_fields"] = []
+    image_fields = _parse_json_field(item.get("image_fields"))
+    if isinstance(image_fields, list):
+        item["image_fields"] = [str(x) for x in image_fields if str(x).strip()]
+    else:
+        item["image_fields"] = []
     item["read_token_mode"] = item.get("read_token_mode") or "global"
     item["read_token"] = item.get("read_token") or None
     retention = item.get("retention_days")
@@ -237,6 +249,14 @@ class Store:
                         "COMMENT '消息列表页突出展示的关键字段路径数组，如 [\"event\",\"result\"]' "
                         "AFTER read_dynamic_rule"
                     )
+                # 旧库升级：补消息图片字段配置列（留空时自动扫描整条消息里的内嵌图片）
+                cur.execute("SHOW COLUMNS FROM titles LIKE 'image_fields'")
+                if not cur.fetchone():
+                    cur.execute(
+                        "ALTER TABLE titles ADD COLUMN image_fields JSON NULL "
+                        "COMMENT '消息内嵌图片字段路径数组，如 [\"screenshot\",\"extra.pic\"]；留空自动扫描' "
+                        "AFTER display_fields"
+                    )
                 # 旧库升级：定时任务通知渠道从全局表迁移为每条任务自带 notifiers
                 cur.execute("SHOW COLUMNS FROM session_tasks LIKE 'notifiers'")
                 if not cur.fetchone():
@@ -307,6 +327,10 @@ class Store:
         if isinstance(fields, str):
             fields = _parse_json_field(fields) or []
         fields_json = json.dumps(fields, ensure_ascii=False) if fields else None
+        image_fields = data.get("image_fields") or []
+        if isinstance(image_fields, str):
+            image_fields = _parse_json_field(image_fields) or []
+        image_fields_json = json.dumps(image_fields, ensure_ascii=False) if image_fields else None
         with self._conn() as conn:
             with conn.cursor() as cur:
                 cur.execute(
@@ -315,8 +339,8 @@ class Store:
                       (title, display_name, enabled, token_mode, token,
                        token_in_path, token_in_header, ip_policy, ip_list, dynamic_rule,
                        retention_days, read_token_mode, read_token, read_dynamic_rule, display_fields,
-                       created_at, updated_at)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                       image_fields, created_at, updated_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     (
                         data["title"],
@@ -334,6 +358,7 @@ class Store:
                         data.get("read_token") or None,
                         read_rule_json,
                         fields_json,
+                        image_fields_json,
                         now,
                         now,
                     ),
@@ -350,6 +375,10 @@ class Store:
         if isinstance(fields, str):
             fields = _parse_json_field(fields) or []
         fields_json = json.dumps(fields, ensure_ascii=False) if fields else None
+        image_fields = data.get("image_fields") or []
+        if isinstance(image_fields, str):
+            image_fields = _parse_json_field(image_fields) or []
+        image_fields_json = json.dumps(image_fields, ensure_ascii=False) if image_fields else None
         with self._conn() as conn:
             with conn.cursor() as cur:
                 cur.execute(
@@ -359,7 +388,7 @@ class Store:
                       token_in_path = %s, token_in_header = %s, ip_policy = %s, ip_list = %s,
                       dynamic_rule = %s, retention_days = %s,
                       read_token_mode = %s, read_token = %s, read_dynamic_rule = %s,
-                      display_fields = %s, updated_at = %s
+                      display_fields = %s, image_fields = %s, updated_at = %s
                     WHERE id = %s
                     """,
                     (
@@ -378,6 +407,7 @@ class Store:
                         data.get("read_token") or None,
                         read_rule_json,
                         fields_json,
+                        image_fields_json,
                         now,
                         title_id,
                     ),
@@ -530,6 +560,7 @@ class Store:
         page: int = 1,
         per_page: int = 20,
         fields_by_source: dict[str, list[str]] | None = None,
+        image_fields_by_source: dict[str, list[str]] | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         where: list[str] = []
         params: list[Any] = []
@@ -563,6 +594,19 @@ class Store:
         field_paths = field_paths[:24]
         field_index = {path: idx for idx, path in enumerate(field_paths)}
 
+        # 本页需要展示的图片字段：只取 JSON 类型、长度和前 96 字判断是否有图片，避免把整段图片拉回。
+        image_fields_norm: dict[str, list[str]] = {}
+        image_paths: list[str] = []
+        for src, raw_fields in (image_fields_by_source or {}).items():
+            clean = split_display_fields(raw_fields)
+            if clean:
+                image_fields_norm[src] = clean
+                for path in clean:
+                    if path not in image_paths:
+                        image_paths.append(path)
+        image_paths = image_paths[:24]
+        image_index = {path: idx for idx, path in enumerate(image_paths)}
+
         select_parts = [
             "id, source, received_at, method, content_type, remote_ip",
             "LEFT(COALESCE(text_content, body), 200) AS summary",
@@ -578,6 +622,13 @@ class Store:
                 f"AS kf_{idx}"
             )
             select_params.append(json_path)
+        for idx, path in enumerate(image_paths):
+            json_path = "$." + ".".join('"' + seg.replace('"', '\\"') + '"' for seg in path.split("."))
+            expr = "JSON_EXTRACT(CASE WHEN JSON_VALID(body) THEN body ELSE '{}' END, %s)"
+            select_parts.append(f"JSON_TYPE({expr}) AS imt_{idx}")
+            select_parts.append(f"JSON_LENGTH({expr}) AS iml_{idx}")
+            select_parts.append(f"LEFT(JSON_UNQUOTE({expr}), 96) AS imh_{idx}")
+            select_params.extend([json_path, json_path, json_path])
 
         with self._conn() as conn:
             with conn.cursor() as cur:
@@ -609,6 +660,44 @@ class Store:
                 if text:
                     key_fields.append({"path": path, "label": path, "value": text})
             row["key_fields"] = key_fields
+
+            src = row.get("source") or ""
+            image_items: list[dict[str, Any]] = []
+            if src in image_fields_norm:
+                # 已配置图片字段：只展示这些字段里的图片，多个字段按顺序一起显示。
+                count = 0
+                for path in image_fields_norm[src]:
+                    idx = image_index.get(path)
+                    if idx is None:
+                        continue
+                    jtype = row.get(f"imt_{idx}")
+                    if jtype == "STRING":
+                        head = str(row.get(f"imh_{idx}") or "")
+                        if looks_like_image_head(head):
+                            if count < MAX_IMAGES:
+                                image_items.append({"index": count, "field": path})
+                            count += 1
+                    elif jtype == "ARRAY":
+                        try:
+                            length = int(row.get(f"iml_{idx}") or 0)
+                        except (TypeError, ValueError):
+                            length = 0
+                        head = str(row.get(f"imh_{idx}") or "").lstrip()
+                        first = head[1:].lstrip() if head.startswith("[") else head
+                        if first.startswith(("'", '"')):
+                            first = first[1:].lstrip()
+                        if length <= 0 or not looks_like_image_head(first):
+                            continue
+                        for arr_idx in range(length):
+                            if count >= MAX_IMAGES:
+                                break
+                            image_items.append({"index": count, "field": f"{path}[{arr_idx}]"})
+                            count += 1
+                row["has_image"] = bool(image_items)
+            elif row["has_image"] and image_items == []:
+                # 未配置图片字段：保持旧行为，自动检测到图片时显示第一张缩略图。
+                image_items = [{"index": 0, "field": ""}]
+            row["image_items"] = image_items
         return rows, total
 
     def list_messages_full(

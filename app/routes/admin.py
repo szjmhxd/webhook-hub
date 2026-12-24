@@ -16,8 +16,10 @@ from ..message_view import (
     extract_images,
     extract_key_fields,
     format_display_fields,
+    format_image_fields,
     top_level_json_keys,
     validate_display_fields,
+    validate_image_fields,
 )
 from ..security import (
     compute_dynamic_token,
@@ -190,6 +192,11 @@ async def messages_page(
             for t in titles
             if t.get("display_fields")
         }
+        image_fields_by_source = {
+            t["title"]: t.get("image_fields") or []
+            for t in titles
+            if t.get("image_fields")
+        }
         messages, total = store.list_messages(
             source=source or None,
             since=since_dt,
@@ -198,6 +205,7 @@ async def messages_page(
             page=page,
             per_page=PER_PAGE,
             fields_by_source=fields_by_source or None,
+            image_fields_by_source=image_fields_by_source or None,
         )
     except Exception as exc:  # noqa: BLE001
         log.error("查询消息列表失败: %s", exc)
@@ -207,6 +215,8 @@ async def messages_page(
         m["summary"] = clean_summary(m.get("summary"))
         m["has_image"] = bool(m.get("has_image"))
         m.setdefault("key_fields", [])
+        if "image_items" not in m:
+            m["image_items"] = [{"index": 0, "field": ""}] if m["has_image"] else []
 
     total_pages = max(1, math.ceil(total / PER_PAGE))
     if page > total_pages and total > 0:
@@ -267,20 +277,13 @@ async def message_detail(request: Request, message_id: int):
         return RedirectResponse(url="/admin", status_code=303)
     if not message:
         return RedirectResponse(url="/admin", status_code=303)
+    title_row = _title_for_source(store, message.get("source") or "")
+    display_fields = title_row.get("display_fields") or []
+    image_fields = title_row.get("image_fields") or []
     images = [
         {"field": img["field"], "mime": img["mime"], "size": img["size"]}
-        for img in extract_images(message.get("body"))
+        for img in extract_images(message.get("body"), image_fields)
     ]
-    display_fields: list[str] = []
-    get_title = getattr(store, "get_title", None)
-    if get_title:
-        try:
-            title_row = get_title(message.get("source") or "")
-        except Exception as exc:  # noqa: BLE001
-            log.error("读取消息 %s 所属会话配置失败: %s", message_id, exc)
-            title_row = None
-        if title_row:
-            display_fields = title_row.get("display_fields") or []
     key_fields = extract_key_fields(message.get("body"), display_fields, max_len=None)
     return templates.TemplateResponse(
         request,
@@ -294,9 +297,22 @@ async def message_detail(request: Request, message_id: int):
             "images": images,
             "key_fields": key_fields,
             "display_fields": display_fields,
+            "image_fields": image_fields,
             "back_query": "",
         },
     )
+
+
+def _title_for_source(store, source: str) -> dict:
+    """读取消息所属会话的配置；会话不存在或读取失败时返回空配置。"""
+    get_title = getattr(store, "get_title", None)
+    if not callable(get_title) or not source:
+        return {}
+    try:
+        return get_title(source) or {}
+    except Exception as exc:  # noqa: BLE001
+        log.error("读取会话 %s 配置失败: %s", source, exc)
+        return {}
 
 
 @router.get("/admin/messages/{message_id}/images/{image_index}")
@@ -313,7 +329,8 @@ async def message_image(request: Request, message_id: int, image_index: int):
         return JSONResponse(status_code=503, content={"ok": False, "error": "storage unavailable"})
     if not message:
         return JSONResponse(status_code=404, content={"ok": False, "error": "not found"})
-    images = extract_images(message.get("body"))
+    title_row = _title_for_source(store, message.get("source") or "")
+    images = extract_images(message.get("body"), title_row.get("image_fields") or [])
     if image_index < 0 or image_index >= len(images):
         return JSONResponse(status_code=404, content={"ok": False, "error": "image not found"})
     img = images[image_index]
@@ -426,6 +443,8 @@ def _enrich_title(row: dict, base_url: str, now: datetime, global_retention_days
     }.get(read_mode, read_mode)
     item["display_fields"] = row.get("display_fields") or []
     item["display_fields_text"] = "、".join(item["display_fields"])
+    item["image_fields"] = row.get("image_fields") or []
+    item["image_fields_text"] = "、".join(item["image_fields"])
     item["read_current_token"] = None
     item["read_masked_token"] = ""
     item["read_deadline"] = None
@@ -491,6 +510,7 @@ def _form_values(row: dict | None, defaults: dict | None = None) -> dict:
         "read_token_length": str(dv.get("read_token_length", read_rule["token_length"])),
         "read_window": str(dv.get("read_window", read_rule["window"])),
         "display_fields": dv.get("display_fields", format_display_fields(row.get("display_fields") or [])),
+        "image_fields": dv.get("image_fields", format_image_fields(row.get("image_fields") or [])),
     }
     return values
 
@@ -579,6 +599,10 @@ def _parse_and_validate_title(
     display_fields, field_error = validate_display_fields(display_fields_raw)
     if field_error:
         errors.append(field_error)
+    image_fields_raw = str(form.get("image_fields") or "").strip()
+    image_fields, image_field_error = validate_image_fields(image_fields_raw)
+    if image_field_error:
+        errors.append(image_field_error)
 
     if not TITLE_RE.match(title):
         errors.append("会话标识只能包含字母、数字、- 和 _，长度 1~64。")
@@ -680,6 +704,7 @@ def _parse_and_validate_title(
         "read_token": read_token if read_token_mode == "static" else None,
         "read_dynamic_rule": read_rule if read_token_mode == "dynamic" else None,
         "display_fields": display_fields,
+        "image_fields": image_fields,
     }
     return data, errors
 
@@ -912,4 +937,5 @@ def _submitted_values(form) -> dict:
         "retention_mode": str(form.get("retention_mode") or "global"),
         "retention_days": str(form.get("retention_days") or ""),
         "display_fields": str(form.get("display_fields") or "").strip(),
+        "image_fields": str(form.get("image_fields") or "").strip(),
     }

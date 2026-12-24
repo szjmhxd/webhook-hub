@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS titles (
   read_token      VARCHAR(128) NULL COMMENT '静态查询 API Token',
   read_dynamic_rule JSON NULL COMMENT '动态查询 API Token 规则（结构同 dynamic_rule）',
   display_fields  JSON NULL COMMENT '消息列表页突出展示的关键字段路径数组，如 ["event","result"]',
+  image_fields    JSON NULL COMMENT '消息内嵌图片字段路径数组，如 ["screenshot","extra.pic"]；留空自动扫描',
   created_at      DATETIME NOT NULL,
   updated_at      DATETIME NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

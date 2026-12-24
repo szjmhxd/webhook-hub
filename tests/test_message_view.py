@@ -13,6 +13,7 @@ from app.message_view import (
     split_display_fields,
     top_level_json_keys,
     validate_display_fields,
+    validate_image_fields,
 )
 
 PNG_1X1 = base64.b64decode(
@@ -84,6 +85,48 @@ def test_split_and_validate_display_fields():
     assert err and "格式无效" in err
     _, err = validate_display_fields(", ".join(f"f{i}" for i in range(13)))
     assert err and "最多填写 12 个" in err
+
+
+def test_extract_images_respects_configured_fields_and_supports_multiple_images():
+    jpeg_b64 = base64.b64encode(_jpeg_bytes()).decode("ascii")
+    png_uri = "data:image/png;base64," + base64.b64encode(PNG_1X1).decode("ascii")
+    gif_b64 = base64.b64encode(b"GIF89a" + b"\x00" * 100).decode("ascii")
+    body = json.dumps(
+        {
+            "event": "group.start",
+            "screenshot": jpeg_b64,
+            "extra": {"pic": png_uri},
+            "ignored": gif_b64,
+            "list_pics": [jpeg_b64, png_uri],
+        }
+    )
+
+    # 配置多个图片字段：按字段顺序提取、支持 data URI 与裸 base64，未配置字段忽略
+    images = extract_images(body, ["screenshot", "extra.pic"])
+    assert [(x["field"], x["mime"]) for x in images] == [
+        ("screenshot", "image/jpeg"),
+        ("extra.pic", "image/png"),
+    ]
+    assert images[0]["bytes"] == _jpeg_bytes()
+    assert images[1]["bytes"] == PNG_1X1
+
+    # 单个字段是数组时一次提取多张图片
+    listed = extract_images(body, ["list_pics"])
+    assert [x["field"] for x in listed] == ["list_pics[0]", "list_pics[1]"]
+    assert [x["mime"] for x in listed] == ["image/jpeg", "image/png"]
+
+    # 留空保持旧行为：自动扫描整条消息
+    assert len(extract_images(body)) == 5
+
+
+def test_validate_image_fields():
+    fields, err = validate_image_fields("screenshot, extra.pic，list_pics")
+    assert err is None
+    assert fields == ["screenshot", "extra.pic", "list_pics"]
+    _, err = validate_image_fields("bad field/name")
+    assert err and "图片字段" in err and "格式无效" in err
+    _, err = validate_image_fields(", ".join(f"f{i}" for i in range(13)))
+    assert err and "图片字段最多填写 12 个" in err
 
 
 def test_extract_key_fields_supports_nested_paths_and_truncation():
