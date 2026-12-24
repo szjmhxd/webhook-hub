@@ -341,6 +341,32 @@ h1, h2, h3, p { margin: 0; }
 .chip:hover { text-decoration: none; background: var(--fill); }
 .chip[aria-current="true"] { background: var(--accent-fill); color: #ffffff; font-weight: 600; }
 
+/* 首页默认筛选（可折叠设置） */
+.default-filter-card { padding-top: var(--space-3); padding-bottom: var(--space-3); }
+.default-filter-summary {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  min-height: 44px;
+  padding-right: 44px;
+  cursor: pointer;
+  list-style: none;
+}
+.default-filter-summary::-webkit-details-marker { display: none; }
+.default-filter-summary::after {
+  content: "设置";
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--accent-text);
+  font-size: var(--text-subhead);
+  font-weight: 500;
+}
+details[open] > .default-filter-summary::after { content: "收起"; }
+
 /* ---------- 卡片与分组 ---------- */
 .card {
   background: var(--bg-cell);

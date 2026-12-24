@@ -1,6 +1,7 @@
 """Web 管理后台：登录、消息列表/详情/删除、标题管理。"""
 from __future__ import annotations
 
+import json
 import logging
 import math
 import re
@@ -49,7 +50,71 @@ NOTICES = {
     "created": "会话已创建。",
     "deleted": "消息已删除。",
     "title_deleted": "会话已删除。",
+    "defaults_saved": "首页默认筛选已保存。",
 }
+
+DEFAULT_FILTER_SETTING_KEY = "message_filters"
+DEFAULT_FILTER_PRESETS = {
+    "all": "全部时间",
+    "today": "今天 4 点后",
+    "24h": "近 24 小时",
+    "7d": "近 7 天",
+}
+
+
+def _load_default_filters(store) -> dict[str, str]:
+    """读取首页默认消息筛选配置，读取失败时退回显示全部消息。"""
+    defaults = {"source": "", "keyword": "", "preset": "all"}
+    getter = getattr(store, "get_setting", None)
+    if not callable(getter):
+        return defaults
+    try:
+        raw = getter(DEFAULT_FILTER_SETTING_KEY)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("读取默认筛选配置失败: %s", exc)
+        return defaults
+    if not raw:
+        return defaults
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return defaults
+    if not isinstance(data, dict):
+        return defaults
+    preset = str(data.get("preset") or "all")
+    if preset not in DEFAULT_FILTER_PRESETS:
+        preset = "all"
+    defaults["source"] = str(data.get("source") or "").strip()
+    defaults["keyword"] = str(data.get("keyword") or "").strip()
+    defaults["preset"] = preset
+    return defaults
+
+
+def _default_preset_since(preset: str, now: datetime) -> datetime | None:
+    if preset == "today":
+        return today_4am_naive(now)
+    if preset == "24h":
+        return now - timedelta(hours=24)
+    if preset == "7d":
+        return now - timedelta(days=7)
+    return None
+
+
+def _default_filter_summary(defaults: dict[str, str], titles: list[dict]) -> str:
+    source = defaults.get("source") or ""
+    keyword = defaults.get("keyword") or ""
+    preset = defaults.get("preset") or "all"
+    if not source and not keyword and preset == "all":
+        return "当前：显示全部消息"
+    parts: list[str] = []
+    if source:
+        title_name = next((t.get("display_name") for t in titles if t.get("title") == source), None)
+        parts.append(f"会话：{title_name or source}")
+    if keyword:
+        parts.append(f"关键字：{keyword}")
+    if preset != "all":
+        parts.append(DEFAULT_FILTER_PRESETS.get(preset, preset))
+    return "当前：" + " · ".join(parts)
 
 
 # ---------- 通用辅助 ----------
@@ -172,16 +237,33 @@ async def messages_page(
     notice_text = NOTICES.get(notice)
     if notice == "cleaned":
         notice_text = f"已清理 {count or '0'} 条过期消息。"
+    error_text = "默认筛选保存失败：数据库暂时不可用，请稍后重试。" if notice == "defaults_failed" else None
 
     source = (source or "").strip()
     keyword = (keyword or "").strip()
     since = (since or "").strip()
     until = (until or "").strip()
+    page = max(1, int(page or 1))
+    now = now_naive()
+
+    def fmt_local(dt: datetime) -> str:
+        return dt.strftime("%Y-%m-%dT%H:%M")
+
+    default_filters = _load_default_filters(store)
+    explicit_filters = any(
+        key in request.query_params for key in ("source", "keyword", "since", "until", "page")
+    )
+    if not explicit_filters:
+        # 首次进入 /admin（未带任何筛选参数）时应用首页默认筛选
+        source = default_filters["source"]
+        keyword = default_filters["keyword"]
+        preset_since = _default_preset_since(default_filters["preset"], now)
+        since = fmt_local(preset_since) if preset_since else ""
+        until = ""
+
     since_dt = _parse_dt(since)
     until_dt = _parse_dt(until)
-    page = max(1, int(page or 1))
 
-    error_text = None
     titles: list[dict] = []
     messages: list[dict] = []
     total = 0
@@ -223,24 +305,22 @@ async def messages_page(
         page = total_pages
 
     base = {"source": source, "keyword": keyword, "since": since, "until": until}
-    now = now_naive()
-
-    def fmt_local(dt: datetime) -> str:
-        return dt.strftime("%Y-%m-%dT%H:%M")
-
     presets = [
-        ("全部时间", "", ""),
-        ("今天 4 点后", fmt_local(today_4am_naive(now)), ""),
-        ("近 24 小时", fmt_local(now - timedelta(hours=24)), ""),
-        ("近 7 天", fmt_local(now - timedelta(days=7)), ""),
+        ("all", "全部时间", "", ""),
+        ("today", "今天 4 点后", fmt_local(today_4am_naive(now)), ""),
+        ("24h", "近 24 小时", fmt_local(now - timedelta(hours=24)), ""),
+        ("7d", "近 7 天", fmt_local(now - timedelta(days=7)), ""),
     ]
     quick = []
-    for label, preset_since, preset_until in presets:
+    for preset_key, label, preset_since, preset_until in presets:
         url = _build_url(base, since=preset_since, until=preset_until)
         quick.append({"label": label, "url": url, "active": since == preset_since and until == preset_until})
 
     prev_url = _build_url(base, page=page - 1) if page > 1 else None
     next_url = _build_url(base, page=page + 1) if page < total_pages else None
+    default_preset_options = [
+        {"value": key, "label": label} for key, label in DEFAULT_FILTER_PRESETS.items()
+    ]
 
     return templates.TemplateResponse(
         request,
@@ -260,8 +340,47 @@ async def messages_page(
             "prev_url": prev_url,
             "next_url": next_url,
             "retention_days": settings.retention_days,
+            "default_filters": default_filters,
+            "default_preset_options": default_preset_options,
+            "default_filter_summary": _default_filter_summary(default_filters, titles),
+            "all_messages_url": "/admin?source=&keyword=&since=&until=",
         },
     )
+
+
+@router.post("/admin/defaults")
+async def save_default_filters(
+    request: Request,
+    default_source: str = Form(""),
+    default_keyword: str = Form(""),
+    default_preset: str = Form("all"),
+    default_action: str = Form("save"),
+    csrf_token: str = Form(""),
+):
+    session = _session(request)
+    if not session:
+        return _login_redirect(request)
+    if not verify_csrf(session, csrf_token):
+        return _forbidden_page()
+    store = request.app.state.store
+    if default_action == "clear":
+        data = {"source": "", "keyword": "", "preset": "all"}
+    else:
+        source = (default_source or "").strip()
+        keyword = (default_keyword or "").strip()
+        preset = (default_preset or "all").strip()
+        if preset not in DEFAULT_FILTER_PRESETS:
+            preset = "all"
+        data = {"source": source, "keyword": keyword[:100], "preset": preset}
+    try:
+        setter = getattr(store, "set_setting", None)
+        if callable(setter):
+            setter(DEFAULT_FILTER_SETTING_KEY, json.dumps(data, ensure_ascii=False), session.get("u"))
+    except Exception as exc:  # noqa: BLE001
+        log.error("保存默认筛选配置失败: %s", exc)
+        return RedirectResponse(url="/admin?source=&keyword=&since=&until=&notice=defaults_failed", status_code=303)
+    log.info("管理后台更新首页默认筛选：%s（操作人 %s）", data, session.get("u"))
+    return RedirectResponse(url="/admin?notice=defaults_saved", status_code=303)
 
 
 @router.get("/admin/messages/{message_id}", response_class=HTMLResponse)

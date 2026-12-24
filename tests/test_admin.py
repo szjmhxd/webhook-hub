@@ -20,6 +20,13 @@ class FakeAdminStore:
         self.titles = list(titles or [])
         self.messages = list(messages or [])
         self.next_id = max([m["id"] for m in self.messages], default=0) + 1
+        self.settings: dict[str, str] = {}
+
+    def get_setting(self, key, default=None):
+        return self.settings.get(key, default)
+
+    def set_setting(self, key, value, updated_by=None):
+        self.settings[key] = value
 
     def ensure_schema(self):
         pass
@@ -188,6 +195,70 @@ def test_login_and_list_filter_detail_delete():
     deleted = client.post("/admin/messages/1/delete", data={"csrf_token": csrf}, follow_redirects=False)
     assert deleted.status_code == 303
     assert store.get_message(1) is None
+
+
+def test_default_message_filters_applied_and_can_be_cleared():
+    client, store = make_client(
+        titles=[{"id": 1, "title": "bettergi", "display_name": "BetterGI"}],
+        messages=sample_messages(),
+    )
+    login(client)
+    page = client.get("/admin")
+    assert "首页默认筛选" in page.text
+    csrf = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
+
+    # 保存默认只看 BetterGI
+    saved = client.post(
+        "/admin/defaults",
+        data={
+            "csrf_token": csrf,
+            "default_source": "bettergi",
+            "default_keyword": "",
+            "default_preset": "all",
+            "default_action": "save",
+        },
+        follow_redirects=False,
+    )
+    assert saved.status_code == 303 and saved.headers["location"] == "/admin?notice=defaults_saved"
+    assert '"source": "bettergi"' in store.settings["message_filters"]
+
+    home = client.get("/admin")
+    assert "bettergi" in home.text and "service up" not in home.text
+    assert "当前：会话：BetterGI" in home.text
+    assert 'value="bettergi" selected' in home.text
+    # 重置链接应带显式空筛选参数，避免又套回默认筛选
+    assert "source=&amp;keyword=&amp;since=&amp;until=" in home.text
+
+    # 显式空筛选查看全部消息
+    all_page = client.get("/admin?source=&keyword=&since=&until=")
+    assert "service up" in all_page.text and "共 2 条" in all_page.text
+
+    # 默认带上时间范围（今天 4 点后）
+    saved = client.post(
+        "/admin/defaults",
+        data={
+            "csrf_token": csrf,
+            "default_source": "",
+            "default_keyword": "",
+            "default_preset": "today",
+            "default_action": "save",
+        },
+        follow_redirects=False,
+    )
+    assert saved.status_code == 303
+    today_home = client.get("/admin")
+    assert "今天 4 点后" in today_home.text
+    assert '"preset": "today"' in store.settings["message_filters"]
+
+    # 恢复全部消息
+    cleared = client.post(
+        "/admin/defaults",
+        data={"csrf_token": csrf, "default_action": "clear"},
+        follow_redirects=False,
+    )
+    assert cleared.status_code == 303
+    cleared_home = client.get("/admin")
+    assert "service up" in cleared_home.text and "当前：显示全部消息" in cleared_home.text
 
 
 def test_cleanup_endpoint():

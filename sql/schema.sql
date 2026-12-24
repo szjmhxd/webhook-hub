@@ -77,3 +77,11 @@ CREATE TABLE IF NOT EXISTS task_run_logs (
   KEY idx_task_ran_at (task_id, ran_at),
   KEY idx_task_log_title (title)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS app_settings (
+  setting_key   VARCHAR(64) PRIMARY KEY COMMENT '配置键',
+  setting_value TEXT        NULL COMMENT '配置值（JSON 或纯文本）',
+  updated_at    DATETIME    NOT NULL,
+  updated_by    VARCHAR(128) NULL COMMENT '最后修改人',
+  created_at    DATETIME    NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

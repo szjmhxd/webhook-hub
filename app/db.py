@@ -928,3 +928,33 @@ class Store:
         except Exception as exc:  # noqa: BLE001
             log.warning("数据库连接检查失败: %s", exc)
             return False
+
+    # ---------- 应用配置（app_settings） ----------
+    def get_setting(self, key: str, default: str | None = None) -> str | None:
+        with self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT setting_value FROM app_settings WHERE setting_key = %s",
+                    (key,),
+                )
+                row = cur.fetchone()
+                if not row:
+                    return default
+                return row.get("setting_value")
+
+    def set_setting(self, key: str, value: str, updated_by: str | None = None) -> None:
+        now = now_naive()
+        with self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO app_settings
+                      (setting_key, setting_value, updated_at, updated_by, created_at)
+                    VALUES (%s, %s, %s, %s, %s)
+                    ON DUPLICATE KEY UPDATE
+                      setting_value = VALUES(setting_value),
+                      updated_at = VALUES(updated_at),
+                      updated_by = VALUES(updated_by)
+                    """,
+                    (key, value, now, updated_by, now),
+                )
