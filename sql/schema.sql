@@ -62,3 +62,17 @@ CREATE TABLE IF NOT EXISTS session_tasks (
   KEY idx_task_title (title),
   KEY idx_task_enabled (enabled)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS task_run_logs (
+  id           BIGINT AUTO_INCREMENT PRIMARY KEY,
+  task_id      BIGINT       NOT NULL COMMENT '关联 session_tasks.id',
+  title        VARCHAR(64)  NOT NULL DEFAULT '' COMMENT '所属会话标识（冗余保存，便于任务删除后清理）',
+  task_name    VARCHAR(80)  NOT NULL DEFAULT '' COMMENT '任务名称快照',
+  ran_at       DATETIME     NOT NULL COMMENT '运行时间，Asia/Shanghai',
+  trigger_type VARCHAR(16)  NOT NULL DEFAULT 'schedule' COMMENT '触发方式：schedule 定时 / manual 手动',
+  status       VARCHAR(16)  NOT NULL COMMENT 'notified/skipped/partial/failed',
+  message      TEXT         NULL COMMENT '运行结果说明',
+  created_at   DATETIME     NOT NULL,
+  KEY idx_task_ran_at (task_id, ran_at),
+  KEY idx_task_log_title (title)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

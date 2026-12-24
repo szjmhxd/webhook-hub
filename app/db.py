@@ -417,6 +417,11 @@ class Store:
         with self._conn() as conn:
             with conn.cursor() as cur:
                 cur.execute(
+                    "DELETE FROM task_run_logs WHERE task_id IN "
+                    "(SELECT id FROM session_tasks WHERE title = (SELECT title FROM titles WHERE id = %s))",
+                    (title_id,),
+                )
+                cur.execute(
                     "DELETE FROM session_tasks WHERE title = (SELECT title FROM titles WHERE id = %s)",
                     (title_id,),
                 )
@@ -505,6 +510,7 @@ class Store:
     def delete_task(self, task_id: int) -> None:
         with self._conn() as conn:
             with conn.cursor() as cur:
+                cur.execute("DELETE FROM task_run_logs WHERE task_id = %s", (task_id,))
                 cur.execute("DELETE FROM session_tasks WHERE id = %s", (task_id,))
 
     def record_task_run(
@@ -514,7 +520,12 @@ class Store:
         ran_at: datetime,
         status: str,
         message: str,
+        title: str = "",
+        task_name: str = "",
+        trigger: str = "schedule",
     ) -> None:
+        now = now_naive()
+        trigger_type = "manual" if trigger == "manual" else "schedule"
         with self._conn() as conn:
             with conn.cursor() as cur:
                 cur.execute(
@@ -525,6 +536,66 @@ class Store:
                     """,
                     (ran_at, status[:16], (message or "")[:4000], task_id),
                 )
+                cur.execute(
+                    """
+                    INSERT INTO task_run_logs
+                      (task_id, title, task_name, ran_at, trigger_type, status, message, created_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        task_id,
+                        (title or "")[:64],
+                        (task_name or "")[:80],
+                        ran_at,
+                        trigger_type,
+                        status[:16],
+                        (message or "")[:4000],
+                        now,
+                    ),
+                )
+                # 每个任务只保留最近 300 条运行日志，避免长期运行无限增长
+                cur.execute(
+                    """
+                    DELETE FROM task_run_logs
+                    WHERE task_id = %s AND id NOT IN (
+                      SELECT id FROM (
+                        SELECT id FROM task_run_logs WHERE task_id = %s
+                        ORDER BY ran_at DESC, id DESC LIMIT 300
+                      ) AS keep_rows
+                    )
+                    """,
+                    (task_id, task_id),
+                )
+
+    def list_task_run_logs(
+        self,
+        task_id: int,
+        *,
+        status: str | None = None,
+        page: int = 1,
+        per_page: int = 20,
+    ) -> tuple[list[dict[str, Any]], int]:
+        where = ["task_id = %s"]
+        params: list[Any] = [task_id]
+        if status:
+            where.append("status = %s")
+            params.append(status)
+        clause = "WHERE " + " AND ".join(where)
+        offset = max(page - 1, 0) * per_page
+        with self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(f"SELECT COUNT(*) AS c FROM task_run_logs {clause}", params)
+                total = int(cur.fetchone()["c"])
+                cur.execute(
+                    f"""
+                    SELECT id, task_id, title, task_name, ran_at, trigger_type, status, message
+                    FROM task_run_logs {clause}
+                    ORDER BY ran_at DESC, id DESC
+                    LIMIT %s OFFSET %s
+                    """,
+                    [*params, per_page, offset],
+                )
+                return list(cur.fetchall()), total
 
     # ---------- 消息（messages） ----------
     def insert_message(

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
 from urllib.parse import quote, urlencode
 
@@ -15,6 +16,7 @@ from ..task_engine import (
     NOTIFY_WHEN,
     SCOPE_TYPES,
     TASK_STATUS_LABELS,
+    TASK_TRIGGER_LABELS,
     XXTUI_CHANNELS,
     XXTUI_DEFAULT_BASE,
     describe_conditions,
@@ -639,6 +641,89 @@ async def task_toggle(request: Request, task_id: int, csrf_token: str = ""):
     return RedirectResponse(url="/admin/tasks?notice=task_saved", status_code=303)
 
 
+@router.get("/admin/tasks/{task_id}/logs", response_class=HTMLResponse)
+async def task_logs_page(request: Request, task_id: int, status: str = "", page: int = 1):
+    session = _session(request)
+    if not session:
+        return _login_redirect(request)
+    store = request.app.state.store
+    try:
+        task = store.get_task(task_id)
+    except Exception as exc:  # noqa: BLE001
+        log.error("读取定时任务 %s 失败: %s", task_id, exc)
+        return RedirectResponse(url="/admin/tasks", status_code=303)
+    if not task:
+        return RedirectResponse(url="/admin/tasks", status_code=303)
+
+    status = (status or "").strip()
+    if status not in TASK_STATUS_LABELS:
+        status = ""
+    try:
+        page = max(1, int(page or 1))
+    except (TypeError, ValueError):
+        page = 1
+
+    error_text = None
+    logs: list[dict] = []
+    total = 0
+    try:
+        lister = getattr(store, "list_task_run_logs", None)
+        if callable(lister):
+            logs, total = lister(task_id, status=status or None, page=page, per_page=20)
+        else:
+            logs, total = [], 0
+    except Exception as exc:  # noqa: BLE001
+        log.error("读取定时任务 %s 运行日志失败: %s", task_id, exc)
+        error_text = "数据库暂时不可用，请稍后重试。"
+
+    total_pages = max(1, math.ceil(total / 20)) if total else 1
+    if page > total_pages and total > 0:
+        page = total_pages
+
+    for item in logs:
+        item["status_label"] = TASK_STATUS_LABELS.get(item.get("status") or "", item.get("status") or "")
+        item["trigger_label"] = TASK_TRIGGER_LABELS.get(item.get("trigger_type") or "", item.get("trigger_type") or "")
+    task["cron_lines"] = split_cron_lines(task.get("cron_expr"))
+    task["last_status_label"] = TASK_STATUS_LABELS.get(task.get("last_status") or "", task.get("last_status") or "尚未运行")
+
+    base = f"/admin/tasks/{task_id}/logs"
+    status_chips = [{
+        "label": "全部",
+        "value": "",
+        "url": base,
+        "active": not status,
+    }]
+    for value, label in TASK_STATUS_LABELS.items():
+        status_chips.append({
+            "label": label,
+            "value": value,
+            "url": f"{base}?{urlencode({'status': value})}",
+            "active": status == value,
+        })
+    prev_url = f"{base}?{urlencode({'status': status, 'page': page - 1})}" if page > 1 else None
+    next_url = f"{base}?{urlencode({'status': status, 'page': page + 1})}" if page < total_pages else None
+
+    return templates.TemplateResponse(
+        request,
+        "task_logs.html",
+        {
+            "active": "tasks",
+            "session": session,
+            "notice": None,
+            "error": error_text,
+            "task": task,
+            "logs": logs,
+            "total": total,
+            "page": page,
+            "total_pages": total_pages,
+            "status": status,
+            "status_chips": status_chips,
+            "prev_url": prev_url,
+            "next_url": next_url,
+        },
+    )
+
+
 @router.post("/admin/tasks/{task_id}/run")
 async def task_run_now(request: Request, task_id: int, csrf_token: str = ""):
     session = _session(request)
@@ -660,7 +745,7 @@ async def task_run_now(request: Request, task_id: int, csrf_token: str = ""):
         )
     if not task:
         return RedirectResponse(url="/admin/tasks", status_code=303)
-    result = await asyncio.to_thread(run_task, store, settings, task)
+    result = await asyncio.to_thread(lambda: run_task(store, settings, task, manual=True))
     query = urlencode(
         {"notice": "ran", "result": result.get("status") or "", "detail": str(result.get("message") or "")[:300]}
     )

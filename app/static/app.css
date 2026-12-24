@@ -463,6 +463,8 @@ h1, h2, h3, p { margin: 0; }
 .badge--accent { color: var(--accent-text); }
 .badge--success { color: var(--success-text); }
 .badge--muted { color: var(--label-2); }
+.badge--error { color: var(--red-fill); }
+@media (prefers-color-scheme: dark) { .badge--error { color: #ff8a80; } }
 .badge-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 
 /* ---------- 表单 ---------- */
@@ -769,6 +771,15 @@ textarea.field { min-height: 112px; resize: vertical; font-family: var(--font-mo
   margin-bottom: var(--space-3);
 }
 .notifier-block .field-group:last-child { margin-bottom: 0; }
+.log-card { margin-bottom: var(--space-3); }
+.log-message {
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-subhead);
+  color: var(--label);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 
 /* ---------- 辅助 ---------- */
 .row-between { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }

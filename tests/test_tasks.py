@@ -47,7 +47,9 @@ class FakeTaskStore:
         }])
         self.messages = list(messages or [])
         self.tasks: list[dict] = []
+        self.run_logs: list[dict] = []
         self._task_id = 1
+        self._log_id = 1
 
     def ensure_schema(self):
         pass
@@ -121,14 +123,35 @@ class FakeTaskStore:
 
     def delete_task(self, task_id):
         self.tasks = [t for t in self.tasks if t["id"] != task_id]
+        self.run_logs = [l for l in self.run_logs if l["task_id"] != task_id]
 
-    def record_task_run(self, task_id, *, ran_at, status, message):
+    def record_task_run(self, task_id, *, ran_at, status, message, title="", task_name="", trigger="schedule"):
         for i, t in enumerate(self.tasks):
             if t["id"] == task_id:
                 updated = dict(t)
                 updated.update(last_run_at=ran_at, last_status=status, last_message=message)
                 self.tasks[i] = updated
-                return
+                break
+        self.run_logs.append({
+            "id": self._log_id,
+            "task_id": task_id,
+            "title": title,
+            "task_name": task_name,
+            "ran_at": ran_at,
+            "trigger_type": "manual" if trigger == "manual" else "schedule",
+            "status": status,
+            "message": message,
+        })
+        self._log_id += 1
+
+    def list_task_run_logs(self, task_id, *, status=None, page=1, per_page=20):
+        rows = [dict(l) for l in self.run_logs if l["task_id"] == task_id]
+        if status:
+            rows = [l for l in rows if l["status"] == status]
+        rows.sort(key=lambda l: (l["ran_at"], l["id"]), reverse=True)
+        total = len(rows)
+        start = (page - 1) * per_page
+        return rows[start : start + per_page], total
 
 
 def make_client(store=None):
@@ -688,7 +711,7 @@ def test_task_crud_inline_notifiers_and_run_test(monkeypatch):
     import app.routes.automation as automation_module
 
     original_run = automation_module.run_task
-    automation_module.run_task = lambda s, st, t: {"status": "notified", "message": "已通知 1 个渠道", "matched": True, "notified": 1}
+    automation_module.run_task = lambda s, st, t, **kw: {"status": "notified", "message": "已通知 1 个渠道", "matched": True, "notified": 1}
     try:
         resp = client.post("/admin/tasks/1/run", data={"csrf_token": token}, follow_redirects=False)
         assert resp.status_code == 303
@@ -713,6 +736,71 @@ def test_task_crud_inline_notifiers_and_run_test(monkeypatch):
     assert store.get_task(1)["enabled"] is False
     client.post("/admin/tasks/1/delete", data={"csrf_token": token}, follow_redirects=False)
     assert store.tasks == []
+
+
+def test_task_run_logs_recorded_and_query_page():
+    store = FakeTaskStore()
+    settings = Settings(admin_password=PASSWORD, admin_username="admin", session_secret=SECRET)
+    login_client, store, settings = make_client(store)
+    login(login_client)
+    task_id = store.create_task({
+        "title": "bettergi",
+        "name": "每日委托奖励检查",
+        "enabled": True,
+        "cron_expr": "0 11 * * *",
+        "scope_type": "today",
+        "day_start_hour": 4,
+        "scope_hours": 24,
+        "condition_logic": "all",
+        "conditions": [{"type": "keyword", "path": "", "value": "每日委托奖励"}],
+        "notify_when": "matched",
+        "notifiers": [],
+    })
+    task = store.get_task(task_id)
+
+    # 手动运行记录 manual 触发；无匹配消息 -> skipped
+    res = run_task(store, settings, task, now=datetime(2026, 12, 24, 11, 0, 0), manual=True)
+    assert res["status"] == "skipped"
+    # 模拟一次定时触发失败
+    store.record_task_run(
+        task_id,
+        ran_at=datetime(2026, 12, 24, 12, 0, 0),
+        status="failed",
+        message="通知发送失败：邮箱: SMTP 授权码未配置",
+        title="bettergi",
+        task_name="每日委托奖励检查",
+        trigger="schedule",
+    )
+    assert len(store.run_logs) == 2
+    assert store.run_logs[0]["trigger_type"] == "manual"
+    assert store.run_logs[0]["status"] == "skipped"
+    assert store.run_logs[0]["task_name"] == "每日委托奖励检查"
+
+    page = login_client.get(f"/admin/tasks/{task_id}/logs")
+    assert page.status_code == 200
+    assert "每日委托奖励检查" in page.text
+    assert "无需通知" in page.text and "手动运行" in page.text
+    assert "通知失败" in page.text and "定时触发" in page.text
+    assert "SMTP 授权码未配置" in page.text
+    # 运行日志入口出现在任务列表
+    tasks_page = login_client.get("/admin/tasks")
+    assert f"/admin/tasks/{task_id}/logs" in tasks_page.text
+    assert "运行日志" in tasks_page.text
+
+    # 按状态筛选
+    failed_only = login_client.get(f"/admin/tasks/{task_id}/logs?status=failed")
+    assert failed_only.status_code == 200
+    assert "通知失败" in failed_only.text
+    assert "未命中消息" not in failed_only.text
+    assert "共 1 条日志" in failed_only.text
+
+    # 任务不存在时回到任务列表
+    missing = login_client.get("/admin/tasks/999/logs", follow_redirects=False)
+    assert missing.status_code == 303 and missing.headers["location"] == "/admin/tasks"
+
+    # 删除任务时一并清理该任务的运行日志
+    login_client.post(f"/admin/tasks/{task_id}/delete", data={"csrf_token": csrf_from(login_client.get('/admin/tasks').text)}, follow_redirects=False)
+    assert store.run_logs == []
 
 
 def test_task_validation_cron_and_notifier_fields():

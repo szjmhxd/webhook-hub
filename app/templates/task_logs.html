@@ -1,0 +1,71 @@
+{% extends "admin_base.html" %}
+{% block title %}运行日志 · {{ task.name }} · Webhook Hub{% endblock %}
+{% block page_title %}运行日志{% endblock %}
+
+{% block toolbar_actions %}
+  <a class="btn btn--plain btn--compact" href="/admin/tasks">返回任务列表</a>
+{% endblock %}
+
+{% block content %}
+<p class="list-section-header">{{ task.name }} · 会话 <span class="mono">{{ task.title }}</span></p>
+<section class="card mb-4">
+  <div class="task-meta-grid">
+    <div class="meta-item">
+      <span class="meta-label">Cron（北京时间）</span>
+      <div class="chip-row">
+        {% for line in task.cron_lines %}
+        <span class="cron-chip mono">{{ line }}</span>
+        {% endfor %}
+      </div>
+    </div>
+    <div class="meta-item">
+      <span class="meta-label">最近运行</span>
+      <span class="meta-value">
+        {{ task.last_status_label }}{% if task.last_run_at %} · {{ task.last_run_at.strftime('%Y-%m-%d %H:%M:%S') }}{% endif %}
+      </span>
+      <span class="t-footnote t-secondary">{{ task.last_message or '尚未运行过' }}</span>
+    </div>
+  </div>
+</section>
+
+{% if error %}
+<div class="notice notice--error">{{ error }}</div>
+{% endif %}
+
+<div class="chip-row mb-4" role="navigation" aria-label="按运行状态筛选">
+  {% for chip in status_chips %}
+  <a class="chip" href="{{ chip.url }}" {% if chip.active %}aria-current="true"{% endif %}>{{ chip.label }}</a>
+  {% endfor %}
+</div>
+
+{% if not logs %}
+<section class="card empty-state">
+  <h2 class="t-title-3">还没有运行日志</h2>
+  <p class="t-subhead t-secondary">
+    {% if status %}该状态下暂无运行日志，可切换其他状态查看。{% else %}任务每次定时触发或手动运行后，这里都会记录运行状态与结果说明。{% endif %}
+  </p>
+</section>
+{% else %}
+<p class="list-section-header">共 {{ total }} 条日志{% if status %} · 已按状态筛选{% endif %}</p>
+{% for l in logs %}
+<article class="card log-card">
+  <div class="row-between">
+    <div class="gap-2">
+      <span class="badge {% if l.status == 'notified' %}badge--success{% elif l.status == 'failed' %}badge--error{% elif l.status == 'partial' %}badge--accent{% else %}badge--muted{% endif %}">{{ l.status_label }}</span>
+      <span class="badge badge--muted">{{ l.trigger_label }}</span>
+    </div>
+    <span class="t-footnote t-secondary">{{ l.ran_at.strftime('%Y-%m-%d %H:%M:%S') if l.ran_at else '' }}</span>
+  </div>
+  <p class="log-message">{{ l.message or '（无说明）' }}</p>
+</article>
+{% endfor %}
+
+<nav class="pagination" aria-label="分页">
+  <div class="gap-2">
+    {% if prev_url %}<a class="btn btn--tinted btn--compact" href="{{ prev_url }}">‹ 上一页</a>{% endif %}
+    {% if next_url %}<a class="btn btn--tinted btn--compact" href="{{ next_url }}">下一页 ›</a>{% endif %}
+  </div>
+  <span class="pagination-info">第 {{ page }} / {{ total_pages }} 页 · 共 {{ total }} 条</span>
+</nav>
+{% endif %}
+{% endblock %}

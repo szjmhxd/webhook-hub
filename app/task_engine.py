@@ -62,6 +62,10 @@ TASK_STATUS_LABELS = {
     "partial": "部分通知",
     "failed": "通知失败",
 }
+TASK_TRIGGER_LABELS = {
+    "schedule": "定时触发",
+    "manual": "手动运行",
+}
 
 _UNICODE_ESCAPE_RE = re.compile(r"\\u([0-9a-fA-F]{4})")
 
@@ -585,15 +589,36 @@ def task_due(task: dict[str, Any], now: datetime) -> bool:
     return False
 
 
-def _record_run(store, task_id: int | None, ran_at: datetime, status: str, message: str) -> None:
+def _record_run(
+    store,
+    task_id: int | None,
+    ran_at: datetime,
+    status: str,
+    message: str,
+    *,
+    task: dict[str, Any] | None = None,
+    manual: bool = False,
+) -> None:
     if task_id is None:
         return
     updater = getattr(store, "record_task_run", None)
-    if callable(updater):
+    if not callable(updater):
+        return
+    extra = {
+        "title": (task or {}).get("title") or "",
+        "task_name": (task or {}).get("name") or "",
+        "trigger": "manual" if manual else "schedule",
+    }
+    try:
+        updater(task_id, ran_at=ran_at, status=status, message=message, **extra)
+    except TypeError:
+        # 兼容旧版仅支持 (task_id, ran_at, status, message) 的存储实现
         try:
             updater(task_id, ran_at=ran_at, status=status, message=message)
         except Exception as exc:  # noqa: BLE001
             log.warning("记录任务 %s 运行结果失败: %s", task_id, exc)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("记录任务 %s 运行结果失败: %s", task_id, exc)
 
 
 def run_task(store, settings, task: dict[str, Any], now: datetime | None = None, manual: bool = False) -> dict[str, Any]:
@@ -615,7 +640,7 @@ def run_task(store, settings, task: dict[str, Any], now: datetime | None = None,
                 if evaluation["matched"]
                 else "未命中消息，未达到通知条件"
             )
-            _record_run(store, task_id, now_dt, "skipped", msg)
+            _record_run(store, task_id, now_dt, "skipped", msg, task=task, manual=manual)
             log.info("任务 %s(%s) 跳过通知：%s", task.get("name"), task_id, msg)
             return {"status": "skipped", "message": msg, "matched": evaluation["matched"], "notified": 0}
 
@@ -630,7 +655,7 @@ def run_task(store, settings, task: dict[str, Any], now: datetime | None = None,
         ]
         if not channels:
             msg = "该任务还没有配置通知渠道"
-            _record_run(store, task_id, now_dt, "failed", msg)
+            _record_run(store, task_id, now_dt, "failed", msg, task=task, manual=manual)
             return {"status": "failed", "message": msg, "matched": evaluation["matched"], "notified": 0}
 
         ok_count = 0
@@ -653,13 +678,13 @@ def run_task(store, settings, task: dict[str, Any], now: datetime | None = None,
         else:
             status = "notified"
             msg = f"已通知 {ok_count} 个渠道（命中 {len(evaluation['matched_rows'])} 条消息）"
-        _record_run(store, task_id, now_dt, status, msg)
+        _record_run(store, task_id, now_dt, status, msg, task=task, manual=manual)
         log.info("任务 %s(%s) 执行完成：%s", task.get("name"), task_id, msg)
         return {"status": status, "message": msg, "matched": evaluation["matched"], "notified": ok_count}
     except Exception as exc:  # noqa: BLE001
         msg = f"任务执行异常：{exc}"
         log.exception("任务 %s(%s) 执行异常", task.get("name"), task_id)
-        _record_run(store, task_id, now_dt, "failed", msg)
+        _record_run(store, task_id, now_dt, "failed", msg, task=task, manual=manual)
         return {"status": "failed", "message": msg, "matched": False, "notified": 0}
 
 
@@ -679,7 +704,7 @@ def run_due_tasks(store, settings, now: datetime | None = None) -> list[dict[str
             results.append({"task_id": task.get("id"), "name": task.get("name"), **result})
         except Exception as exc:  # noqa: BLE001
             log.exception("调度任务 %s 异常", task.get("id"))
-            _record_run(store, task.get("id"), now_dt, "failed", f"调度异常：{exc}")
+            _record_run(store, task.get("id"), now_dt, "failed", f"调度异常：{exc}", task=task)
     return results
 
 
