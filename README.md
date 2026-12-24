@@ -39,6 +39,7 @@ app/
   templates/         Jinja2 页面（Apple HIG 风格）
   static/            app.css / app.js
 sql/schema.sql       表结构（启动时也会自动 CREATE TABLE IF NOT EXISTS）
+docs/对话记录.md     开发对话存档、版本演进、关键决策与踩坑记录
 qinglong/            青龙每日奖励检查脚本（可选，网页定时任务已内置同类能力）
 tests/               pytest 自动化测试（88 项）
 ```
