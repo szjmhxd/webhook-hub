@@ -97,6 +97,143 @@ def validate_cron_expr(raw: str | None) -> tuple[bool, list[str]]:
     return (not errors), errors
 
 
+_WEEKDAY_NAMES = {
+    "0": "周日",
+    "1": "周一",
+    "2": "周二",
+    "3": "周三",
+    "4": "周四",
+    "5": "周五",
+    "6": "周六",
+    "7": "周日",
+}
+
+
+def _describe_weekday_field(field: str) -> str | None:
+    """把星期字段翻成中文，复杂表达式返回 None 走通用描述。"""
+    if field == "*":
+        return ""
+    if field == "1-5":
+        return "工作日"
+    if field in _WEEKDAY_NAMES:
+        return f"每{_WEEKDAY_NAMES[field]}"
+    if "," in field:
+        names: list[str] = []
+        for part in field.split(","):
+            part = part.strip()
+            if part not in _WEEKDAY_NAMES:
+                return None
+            name = _WEEKDAY_NAMES[part].replace("周", "")
+            if name not in names:
+                names.append(name)
+        return "每周" + "、".join(names)
+    return None
+
+
+def describe_cron_line(line: str) -> str:
+    """把单条标准 5 段 cron 表达式解释为中文。"""
+    parts = line.split()
+    if len(parts) != 5:
+        return f"无法解析：{line}"
+    minute, hour, dom, mon, dow = parts
+    minute_step = re.fullmatch(r"\*/(\d+)", minute)
+    hour_step = re.fullmatch(r"\*/(\d+)", hour)
+    if minute == "*" and hour == "*" and dom == "*" and mon == "*" and dow == "*":
+        return "每分钟运行一次"
+    if minute_step and hour == "*" and dom == "*" and mon == "*" and dow == "*":
+        step = int(minute_step.group(1))
+        return f"每 {step} 分钟运行一次" if step > 1 else "每分钟运行一次"
+    if minute.isdigit() and hour == "*" and dom == "*" and mon == "*" and dow == "*":
+        return f"每小时的第 {int(minute)} 分钟运行"
+    if minute.isdigit() and hour_step and dom == "*" and mon == "*" and dow == "*":
+        step = int(hour_step.group(1))
+        return f"每 {step} 小时的第 {int(minute)} 分钟运行（从 0 点起）"
+    if minute.isdigit() and hour.isdigit():
+        hhmm = f"{int(hour):02d}:{int(minute):02d}"
+        if mon == "*" and dom == "*":
+            weekday = _describe_weekday_field(dow)
+            if weekday is not None:
+                if weekday == "":
+                    return f"每天 {hhmm} 运行"
+                if weekday == "工作日":
+                    return f"工作日 {hhmm} 运行"
+                return f"{weekday} {hhmm} 运行"
+        if mon == "*" and dow == "*" and dom.isdigit():
+            return f"每月 {int(dom)} 日 {hhmm} 运行"
+    if minute.isdigit() and all(h.isdigit() for h in hour.split(",")):
+        times = "、".join(f"{int(h):02d}:{int(minute):02d}" for h in hour.split(","))
+        if dom == "*" and mon == "*" and dow == "*":
+            return f"每天 {times} 运行"
+    return f"分 {minute} · 时 {hour} · 日 {dom} · 月 {mon} · 周 {dow}（标准 5 段 cron，北京时间）"
+
+
+def describe_cron_lines(cron_expr: str | None) -> list[dict[str, str]]:
+    """逐行解释 cron，返回 [{expr, text}]。"""
+    result: list[dict[str, str]] = []
+    for line in split_cron_lines(cron_expr):
+        result.append({"expr": line, "text": describe_cron_line(line)})
+    return result
+
+
+def next_run_times(cron_expr: str | None, count: int = 5, now: datetime | None = None) -> list[datetime]:
+    """计算接下来 count 次运行时间（合并多行 cron，去重并升序排列）。"""
+    from croniter import croniter
+
+    base = (now or now_naive()).replace(second=0, microsecond=0)
+    candidates: set[datetime] = set()
+    for line in split_cron_lines(cron_expr):
+        try:
+            if not croniter.is_valid(line):
+                continue
+            it = croniter(line, base)
+            for _ in range(max(1, count)):
+                nxt = it.get_next(datetime)
+                candidates.add(nxt.replace(second=0, microsecond=0))
+        except Exception:  # noqa: BLE001
+            continue
+    return sorted(candidates)[: max(1, count)]
+
+
+def describe_relative_time(target: datetime, now: datetime | None = None) -> str:
+    """把未来时间转换成“约 X 分钟后 / X 小时后 / X 天后”。"""
+    base = now or now_naive()
+    seconds = int((target - base).total_seconds())
+    if seconds <= 0:
+        return "即将运行"
+    if seconds < 60:
+        return "不到 1 分钟后"
+    minutes = seconds // 60
+    if minutes < 60:
+        return f"约 {minutes} 分钟后"
+    hours = minutes // 60
+    remain_minutes = minutes % 60
+    if hours < 24:
+        if remain_minutes:
+            return f"约 {hours} 小时 {remain_minutes} 分钟后"
+        return f"约 {hours} 小时后"
+    days = hours // 24
+    remain_hours = hours % 24
+    if remain_hours:
+        return f"约 {days} 天 {remain_hours} 小时后"
+    return f"约 {days} 天后"
+
+
+def humanize_duration(delta: timedelta) -> str:
+    seconds = max(0, int(delta.total_seconds()))
+    if seconds < 60:
+        return f"{seconds} 秒"
+    minutes = seconds // 60
+    if minutes < 60:
+        return f"{minutes} 分钟"
+    hours = minutes // 60
+    remain_minutes = minutes % 60
+    if hours < 24:
+        return f"{hours} 小时 {remain_minutes} 分钟" if remain_minutes else f"{hours} 小时"
+    days = hours // 24
+    remain_hours = hours % 24
+    return f"{days} 天 {remain_hours} 小时" if remain_hours else f"{days} 天"
+
+
 def describe_conditions(task: dict[str, Any]) -> str:
     conditions = task.get("conditions") or []
     logic = task.get("condition_logic") or "all"

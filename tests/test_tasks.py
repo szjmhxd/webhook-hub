@@ -18,9 +18,14 @@ from app.main import create_app
 from app.task_engine import (
     build_notification,
     compute_window,
+    describe_cron_line,
+    describe_cron_lines,
     describe_notifiers,
+    describe_relative_time,
     describe_scope,
     evaluate_task,
+    humanize_duration,
+    next_run_times,
     run_due_tasks,
     run_task,
     send_email,
@@ -174,6 +179,62 @@ def login(client):
 
 def csrf_from(html: str) -> str:
     return re.search(r'name="csrf_token" value="([^"]+)"', html).group(1)
+
+
+def test_describe_cron_and_next_run_times():
+    assert describe_cron_line("0 11 * * *") == "每天 11:00 运行"
+    assert describe_cron_line("0 21 * * *") == "每天 21:00 运行"
+    assert describe_cron_line("*/5 * * * *") == "每 5 分钟运行一次"
+    assert describe_cron_line("0 */2 * * *") == "每 2 小时的第 0 分钟运行（从 0 点起）"
+    assert describe_cron_line("30 9 * * 1-5") == "工作日 09:30 运行"
+    assert describe_cron_line("0 8 * * 1,3,5") == "每周一、三、五 08:00 运行"
+    assert describe_cron_line("0 11,21 * * *") == "每天 11:00、21:00 运行"
+
+    now = datetime(2026, 12, 24, 10, 0, 0)
+    single = next_run_times("0 11 * * *", count=5, now=now)
+    assert [dt.strftime("%m-%d %H:%M") for dt in single] == [
+        "12-24 11:00", "12-25 11:00", "12-26 11:00", "12-27 11:00", "12-28 11:00",
+    ]
+    multi = next_run_times("0 11 * * *\n0 21 * * *", count=5, now=now)
+    assert [dt.strftime("%m-%d %H:%M") for dt in multi] == [
+        "12-24 11:00", "12-24 21:00", "12-25 11:00", "12-25 21:00", "12-26 11:00",
+    ]
+    details = describe_cron_lines("0 11 * * *\n0 21 * * *")
+    assert [d["text"] for d in details] == ["每天 11:00 运行", "每天 21:00 运行"]
+    assert describe_relative_time(datetime(2026, 12, 24, 11, 0, 0), now) == "约 1 小时后"
+    assert humanize_duration(timedelta(hours=10)) == "10 小时"
+
+
+def test_tasks_page_shows_schedule_explanation_and_next_runs():
+    store = FakeTaskStore()
+    client, store, _settings = make_client(store)
+    login(client)
+    store.create_task({
+        "title": "bettergi",
+        "name": "每日检查",
+        "enabled": True,
+        "cron_expr": "0 11 * * *\n0 21 * * *",
+        "scope_type": "today",
+        "day_start_hour": 4,
+        "scope_hours": 24,
+        "condition_logic": "all",
+        "conditions": [],
+        "notify_when": "matched",
+        "notifiers": [],
+    })
+    page = client.get("/admin/tasks")
+    assert "运行解读（北京时间）" in page.text
+    assert "每天 11:00 运行" in page.text and "每天 21:00 运行" in page.text
+    assert "下次运行：" in page.text
+    assert "后续 5 次运行时间" in page.text
+    # 5 个 <li> 运行时间
+    section = page.text.split("后续 5 次运行时间", 1)[1].split("</ol>", 1)[0]
+    assert section.count("<li>") == 5
+
+    # 新建任务表单包含计划解读预览
+    form = client.get("/admin/tasks/new")
+    assert "计划解读" in form.text
+    assert "每天 11:00 运行" in form.text
 
 
 # ---------- 引擎单测 ----------

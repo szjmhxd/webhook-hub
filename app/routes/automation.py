@@ -5,6 +5,7 @@ import asyncio
 import logging
 import math
 import re
+from datetime import datetime
 from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Request
@@ -20,13 +21,18 @@ from ..task_engine import (
     XXTUI_CHANNELS,
     XXTUI_DEFAULT_BASE,
     describe_conditions,
+    describe_cron_lines,
     describe_notifiers,
+    describe_relative_time,
     describe_scope,
+    humanize_duration,
+    next_run_times,
     run_task,
     send_test_task_notification,
     split_cron_lines,
     validate_cron_expr,
 )
+from ..timeutil import now_naive
 from ..web import templates
 from ..web_auth import COOKIE_NAME, load_session, verify_csrf
 
@@ -412,6 +418,10 @@ def _render_task_form(
     errors: list[str] | None = None,
     status_code: int = 200,
 ):
+    cron_preview = None
+    cron_ok, _cron_errors = validate_cron_expr(values.get("cron_expr"))
+    if cron_ok:
+        cron_preview = _schedule_preview(values.get("cron_expr"), enabled=bool(values.get("enabled")))
     context = {
         "active": "tasks",
         "session": session,
@@ -429,8 +439,26 @@ def _render_task_form(
         "notify_when_options": NOTIFY_WHEN,
         "form_action": "/admin/tasks/new" if mode == "new" else f"/admin/tasks/{row['id']}/edit",
         "existing_tokens": _existing_token_masks(row),
+        "cron_preview": cron_preview,
     }
     return templates.TemplateResponse(request, "task_form.html", context, status_code=status_code)
+
+
+def _schedule_preview(cron_expr: str | None, now: datetime | None = None, enabled: bool = True) -> dict:
+    """生成 cron 中文解读、下次运行与后续 5 次运行时间。"""
+    base_now = now or now_naive()
+    details = describe_cron_lines(cron_expr)
+    next_runs = next_run_times(cron_expr, count=5, now=base_now) if enabled else []
+    interval_text = ""
+    if len(next_runs) >= 2:
+        interval_text = humanize_duration(next_runs[1] - next_runs[0])
+    return {
+        "details": details,
+        "next_runs": next_runs,
+        "next_run_at": next_runs[0] if next_runs else None,
+        "next_run_relative": describe_relative_time(next_runs[0], base_now) if next_runs else "",
+        "interval_text": interval_text,
+    }
 
 
 def _enrich_task(task: dict, title_map: dict) -> dict:
@@ -444,6 +472,7 @@ def _enrich_task(task: dict, title_map: dict) -> dict:
     item["notifier_count"] = len(task.get("notifiers") or [])
     item["last_status_label"] = TASK_STATUS_LABELS.get(task.get("last_status") or "", task.get("last_status") or "尚未运行")
     item["last_run_at"] = task.get("last_run_at")
+    item["schedule"] = _schedule_preview(task.get("cron_expr"), enabled=bool(task.get("enabled", True)))
     return item
 
 

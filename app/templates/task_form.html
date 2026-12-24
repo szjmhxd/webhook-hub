@@ -62,6 +62,27 @@
         标准 5 段格式：分 时 日 月 周，按北京时间（Asia/Shanghai）解释。可以写多条，任意一行到点即触发；同一分钟内不会重复执行。例如：<span class="mono">0 11 * * *</span>、<span class="mono">0 21 * * *</span>。
       </span>
     </div>
+    {% if cron_preview %}
+    <div class="cron-preview">
+      <div class="field-label">计划解读</div>
+      <ul class="cron-explain-list">
+        {% for d in cron_preview.details %}
+        <li><span class="cron-chip mono">{{ d.expr }}</span><span class="cron-explain-text">{{ d.text }}</span></li>
+        {% endfor %}
+      </ul>
+      {% if cron_preview.next_runs %}
+      <p class="t-footnote t-secondary mt-2">
+        下次运行：{{ cron_preview.next_run_at|fmt_dt }}（{{ cron_preview.next_run_relative }}{% if cron_preview.interval_text %} · 相邻两次约 {{ cron_preview.interval_text }}{% endif %}）
+      </p>
+      <div class="t-footnote t-secondary mt-2">后续 {{ cron_preview.next_runs|length }} 次运行时间：</div>
+      <ol class="next-run-list">
+        {% for run in cron_preview.next_runs %}<li>{{ run|fmt_dt }}</li>{% endfor %}
+      </ol>
+      {% elif not values.enabled %}
+      <p class="t-footnote t-secondary mt-2">任务已停用，启用后才会按计划运行。</p>
+      {% endif %}
+    </div>
+    {% endif %}
   </section>
 
   <p class="list-section-header">查询范围</p>
