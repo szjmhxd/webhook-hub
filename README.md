@@ -4,6 +4,22 @@
 
 需求文档：[webhook服务需求文档.md](./webhook服务需求文档.md)
 
+## 界面截图
+
+> 截图为真实管理后台（通过 ego 浏览器截取），展示前已对 IP、Token、邮箱与授权码做脱敏处理。
+
+| 消息列表：关键字段、缩略图与筛选 | 消息详情：关键字段与内嵌图片 |
+| --- | --- |
+| ![消息列表](docs/images/admin-messages.png) | ![消息详情](docs/images/admin-message-detail.png) |
+
+| 会话管理：Token 脱敏、关键字段与图片字段 | 定时任务：多行 cron、条件与最近运行状态 |
+| --- | --- |
+| ![会话管理](docs/images/admin-session-config.png) | ![定时任务](docs/images/admin-task-list.png) |
+
+| 通知渠道：按任务独立配置与 SMTP 表单 | 运行日志：状态筛选与每次运行记录 |
+| --- | --- |
+| ![通知渠道](docs/images/admin-task-channels.png) | ![运行日志](docs/images/admin-task-logs.png) |
+
 ## 功能
 
 - **Webhook 接收**：`POST /hook/<会话>` 或 `POST /hook/<会话>/<token>`，任意 JSON / 表单 / 纯文本 body 原样保存；超过大小上限返回 413；写库失败返回 5xx。
@@ -40,6 +56,7 @@ app/
   static/            app.css / app.js
 sql/schema.sql       表结构（启动时也会自动 CREATE TABLE IF NOT EXISTS）
 docs/对话记录.md     开发对话存档、版本演进、关键决策与踩坑记录
+docs/images/         管理后台界面截图（已脱敏）
 qinglong/            青龙每日奖励检查脚本（可选，网页定时任务已内置同类能力）
 tests/               pytest 自动化测试（88 项）
 ```
