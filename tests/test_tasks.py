@@ -29,10 +29,20 @@ from app.task_engine import (
     run_due_tasks,
     run_task,
     send_email,
+    send_bark,
+    send_dingtalk,
+    send_discord,
+    send_feishu,
+    send_gotify,
+    send_ntfy,
+    send_onebot,
     send_pushplus,
+    send_serverchan,
+    send_telegram,
     send_test_task_notification,
     send_webhook,
     send_websocket,
+    send_wecom,
     send_xxtui,
     task_due,
     validate_cron_expr,
@@ -465,6 +475,84 @@ def test_send_test_task_notification_aggregates(monkeypatch):
         assert "邮箱: bad" in str(exc) and "PushPlus: bad" in str(exc)
 
 
+def test_task_supports_extended_notification_channels():
+    client, store, _settings = make_client()
+    login(client)
+    page = client.get("/admin/tasks/new?title=bettergi")
+    token = csrf_from(page.text)
+    for label in ("飞书机器人", "企业微信机器人", "钉钉机器人", "Bark", "Server酱", "Gotify", "ntfy", "Telegram", "Discord", "OneBot"):
+        assert label in page.text
+    channels = ["feishu", "wecom", "dingtalk", "bark", "serverchan", "gotify", "ntfy", "telegram", "discord", "onebot"]
+    data = _base_task_data(
+        token,
+        notify_types=channels,
+        notify_feishu_url="https://open.feishu.cn/open-apis/bot/v2/hook/x",
+        notify_feishu_secret="fsecret-123456",
+        notify_wecom_url="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=w1",
+        notify_dingtalk_url="https://oapi.dingtalk.com/robot/send?access_token=d1",
+        notify_dingtalk_secret="dsecret-123456",
+        notify_bark_server="https://api.day.app/",
+        notify_bark_key="barkkey-123456",
+        notify_bark_group="Webhook Hub",
+        notify_sc_key="SCT123456",
+        notify_sc_api_base="https://sctapi.ftqq.com",
+        notify_gotify_server="https://gotify.example.com/",
+        notify_gotify_token="gotify-token-1",
+        notify_gotify_priority="7",
+        notify_ntfy_server="https://ntfy.sh/",
+        notify_ntfy_topic="webhook-hub-test",
+        notify_ntfy_token="tk_123456",
+        notify_ntfy_priority="4",
+        notify_tg_token="123456:ABC-token",
+        notify_tg_chat_id="-10012345",
+        notify_tg_api_base="https://api.telegram.org/",
+        notify_discord_url="https://discord.com/api/webhooks/1/x",
+        notify_onebot_api_base="http://127.0.0.1:3000/",
+        notify_onebot_token="onebot-secret",
+        notify_onebot_group_id="123456",
+        notify_onebot_user_id="654321",
+    )
+    resp = client.post("/admin/tasks/new", data=data, follow_redirects=False)
+    assert resp.status_code == 303, resp.text
+    by_type = {n["type"]: n["config"] for n in store.tasks[0]["notifiers"]}
+    assert by_type["feishu"] == {
+        "webhook_url": "https://open.feishu.cn/open-apis/bot/v2/hook/x", "secret": "fsecret-123456",
+    }
+    assert by_type["wecom"]["webhook_url"].endswith("key=w1")
+    assert by_type["dingtalk"]["secret"] == "dsecret-123456"
+    assert by_type["bark"] == {"server": "https://api.day.app", "key": "barkkey-123456", "group": "Webhook Hub"}
+    assert by_type["serverchan"] == {"sendkey": "SCT123456", "api_base": "https://sctapi.ftqq.com"}
+    assert by_type["gotify"] == {"server": "https://gotify.example.com", "token": "gotify-token-1", "priority": 7}
+    assert by_type["ntfy"] == {
+        "server": "https://ntfy.sh", "topic": "webhook-hub-test", "token": "tk_123456", "priority": 4,
+    }
+    assert by_type["telegram"] == {
+        "bot_token": "123456:ABC-token", "chat_id": "-10012345", "api_base": "https://api.telegram.org",
+    }
+    assert by_type["discord"]["webhook_url"].startswith("https://discord.com/api/webhooks/")
+    assert by_type["onebot"]["group_id"] == "123456" and by_type["onebot"]["token"] == "onebot-secret"
+
+    # 编辑页不泄露任何保存的密钥，并显示脱敏占位
+    edit = client.get("/admin/tasks/1/edit")
+    for secret in ("fsecret-123456", "dsecret-123456", "barkkey-123456", "SCT123456",
+                   "gotify-token-1", "tk_123456", "123456:ABC-token", "onebot-secret"):
+        assert secret not in edit.text
+    assert "当前：" in edit.text
+    classes = _section_classes(edit.text)
+    assert all("hidden" not in classes[c].split() for c in channels)
+
+    # 缺少必填参数时给出明确错误
+    bad_page = client.get("/admin/tasks/new?title=bettergi")
+    bad_token = csrf_from(bad_page.text)
+    bad = client.post("/admin/tasks/new", data=_base_task_data(
+        bad_token, notify_types=["bark", "gotify", "ntfy", "telegram", "onebot"],
+    ))
+    assert bad.status_code == 400
+    for msg in ("Bark 通知需要填写设备 Key", "Gotify 服务器地址", "ntfy 通知需要填写 Topic",
+                "Telegram 通知需要填写 Bot Token", "OneBot 通知需至少填写 QQ 号或群号"):
+        assert msg in bad.text
+
+
 # ---------- 渠道发送单测 ----------
 class _CaptureServer:
     def __init__(self):
@@ -525,6 +613,82 @@ def test_webhook_pushplus_xxtui_senders():
         assert "application/x-www-form-urlencoded" in headers.get("Content-Type", "")
         form = dict(urllib.parse.parse_qsl(body.decode()))
         assert form == {"title": "标题", "content": "正文", "from": "Webhook Hub", "channel": "WX_MP"}
+    finally:
+        srv.close()
+
+
+def test_extended_notification_senders():
+    srv = _CaptureServer()
+    try:
+        # 飞书：文本消息 + 加签字段
+        send_feishu({"webhook_url": f"{srv.base}/feishu", "secret": "sec"}, "标题", "正文")
+        method, path, _headers, body = srv.requests[-1]
+        assert method == "POST" and path == "/feishu"
+        payload = json.loads(body.decode())
+        assert payload["msg_type"] == "text"
+        assert payload["content"]["text"] == "标题\n\n正文"
+        assert payload["timestamp"] and payload["sign"]
+
+        send_wecom({"webhook_url": f"{srv.base}/wecom"}, "标题", "正文")
+        _method, path, _headers, body = srv.requests[-1]
+        assert path == "/wecom"
+        assert json.loads(body.decode()) == {"msgtype": "text", "text": {"content": "标题\n\n正文"}}
+
+        send_dingtalk({"webhook_url": f"{srv.base}/dingtalk", "secret": "SEC123"}, "标题", "正文")
+        _method, path, _headers, body = srv.requests[-1]
+        assert path.startswith("/dingtalk?") and "timestamp=" in path and "sign=" in path
+        assert json.loads(body.decode())["text"]["content"] == "标题\n\n正文"
+
+        send_bark({"server": srv.base, "key": "bark-key", "group": "组"}, "标题", "正文")
+        _method, path, _headers, body = srv.requests[-1]
+        assert path == "/push"
+        assert json.loads(body.decode()) == {
+            "device_key": "bark-key", "title": "标题", "body": "正文", "group": "组",
+        }
+
+        send_serverchan({"sendkey": "SCT1", "api_base": f"{srv.base}/sc"}, "标题", "正文")
+        _method, path, headers, body = srv.requests[-1]
+        assert path == "/sc/SCT1.send"
+        assert "application/x-www-form-urlencoded" in headers.get("Content-Type", "")
+        form = dict(urllib.parse.parse_qsl(body.decode()))
+        assert form["title"] == "标题" and form["desp"] == "正文"
+
+        send_gotify({"server": srv.base, "token": "gt1", "priority": 8}, "标题", "正文")
+        _method, path, _headers, body = srv.requests[-1]
+        assert path == "/message?token=gt1"
+        assert json.loads(body.decode()) == {"title": "标题", "message": "正文", "priority": 8}
+
+        send_ntfy({"server": srv.base, "topic": "topic1", "token": "tk1", "priority": 4}, "标题", "正文")
+        _method, path, headers, body = srv.requests[-1]
+        assert path == "/"
+        assert headers.get("Authorization") == "Bearer tk1"
+        assert json.loads(body.decode()) == {
+            "topic": "topic1", "title": "标题", "message": "正文", "priority": 4,
+        }
+
+        send_telegram({"bot_token": "123:ABC", "chat_id": "-1001", "api_base": srv.base}, "标题", "正文")
+        _method, path, _headers, body = srv.requests[-1]
+        assert path == "/bot123:ABC/sendMessage"
+        assert json.loads(body.decode())["chat_id"] == "-1001"
+        assert json.loads(body.decode())["text"] == "标题\n\n正文"
+
+        send_discord({"webhook_url": f"{srv.base}/discord"}, "标题", "正文")
+        _method, path, _headers, body = srv.requests[-1]
+        assert path == "/discord"
+        assert json.loads(body.decode())["content"] == "标题\n\n正文"
+
+        send_onebot({
+            "api_base": srv.base, "token": "ob-token", "group_id": "12345", "user_id": "678",
+        }, "标题", "正文")
+        _method, path, headers, body = srv.requests[-1]
+        assert path == "/send_group_msg"
+        assert headers.get("Authorization") == "Bearer ob-token"
+        assert json.loads(body.decode()) == {"group_id": 12345, "message": "标题\n\n正文"}
+
+        send_onebot({"api_base": srv.base, "user_id": "678"}, "标题", "正文")
+        _method, path, _headers, body = srv.requests[-1]
+        assert path == "/send_private_msg"
+        assert json.loads(body.decode()) == {"user_id": 678, "message": "标题\n\n正文"}
     finally:
         srv.close()
 
@@ -681,7 +845,10 @@ def test_task_crud_inline_notifiers_and_run_test(monkeypatch):
     assert "WX_MP" in page.text and "DING_ROBOT" in page.text
     # 默认未勾选任何渠道，各渠道配置区都不展示
     classes = _section_classes(page.text)
-    assert set(classes) == {"webhook", "websocket", "email", "pushplus", "xxtui"}
+    assert set(classes) == {
+        "webhook", "websocket", "email", "feishu", "wecom", "dingtalk", "bark",
+        "serverchan", "gotify", "ntfy", "pushplus", "xxtui", "telegram", "discord", "onebot",
+    }
     assert all("hidden" in cls.split() for cls in classes.values())
     token = csrf_from(page.text)
 

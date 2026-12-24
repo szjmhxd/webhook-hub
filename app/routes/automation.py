@@ -87,6 +87,16 @@ NOTIFIER_FORM_FIELDS = (
     "notify_email_smtp_pass", "notify_email_smtp_from_name",
     "notify_pp_token", "notify_pp_topic", "notify_pp_template",
     "notify_xt_token", "notify_xt_api_base", "notify_xt_channel",
+    "notify_feishu_url", "notify_feishu_secret",
+    "notify_wecom_url",
+    "notify_dingtalk_url", "notify_dingtalk_secret",
+    "notify_bark_server", "notify_bark_key", "notify_bark_group",
+    "notify_sc_key", "notify_sc_api_base",
+    "notify_gotify_server", "notify_gotify_token", "notify_gotify_priority",
+    "notify_ntfy_server", "notify_ntfy_topic", "notify_ntfy_token", "notify_ntfy_priority",
+    "notify_tg_token", "notify_tg_chat_id", "notify_tg_api_base",
+    "notify_discord_url",
+    "notify_onebot_api_base", "notify_onebot_token", "notify_onebot_user_id", "notify_onebot_group_id",
 )
 
 
@@ -103,6 +113,16 @@ def _task_values(task: dict | None = None, submitted: dict | None = None) -> dic
     email = notifiers.get("email") or {}
     pp = notifiers.get("pushplus") or {}
     xt = notifiers.get("xxtui") or {}
+    feishu = notifiers.get("feishu") or {}
+    wecom = notifiers.get("wecom") or {}
+    dingtalk = notifiers.get("dingtalk") or {}
+    bark = notifiers.get("bark") or {}
+    sc = notifiers.get("serverchan") or {}
+    gotify = notifiers.get("gotify") or {}
+    ntfy = notifiers.get("ntfy") or {}
+    tg = notifiers.get("telegram") or {}
+    discord = notifiers.get("discord") or {}
+    ob = notifiers.get("onebot") or {}
     return {
         "title": row.get("title") or "",
         "name": row.get("name") or "",
@@ -147,6 +167,31 @@ def _task_values(task: dict | None = None, submitted: dict | None = None) -> dic
             else XXTUI_DEFAULT_BASE
         ),
         "notify_xt_channel": xt.get("channel") or "",
+        "notify_feishu_url": feishu.get("webhook_url") or "",
+        "notify_feishu_secret": "",
+        "notify_wecom_url": wecom.get("webhook_url") or "",
+        "notify_dingtalk_url": dingtalk.get("webhook_url") or "",
+        "notify_dingtalk_secret": "",
+        "notify_bark_server": bark.get("server") or "https://api.day.app",
+        "notify_bark_key": "",
+        "notify_bark_group": bark.get("group") or "",
+        "notify_sc_key": "",
+        "notify_sc_api_base": sc.get("api_base") or "https://sctapi.ftqq.com",
+        "notify_gotify_server": gotify.get("server") or "",
+        "notify_gotify_token": "",
+        "notify_gotify_priority": str(gotify.get("priority") if gotify.get("priority") is not None else 5),
+        "notify_ntfy_server": ntfy.get("server") or "https://ntfy.sh",
+        "notify_ntfy_topic": ntfy.get("topic") or "",
+        "notify_ntfy_token": "",
+        "notify_ntfy_priority": str(ntfy.get("priority") if ntfy.get("priority") is not None else 3),
+        "notify_tg_token": "",
+        "notify_tg_chat_id": tg.get("chat_id") or "",
+        "notify_tg_api_base": tg.get("api_base") or "https://api.telegram.org",
+        "notify_discord_url": discord.get("webhook_url") or "",
+        "notify_onebot_api_base": ob.get("api_base") or "http://127.0.0.1:3000",
+        "notify_onebot_token": "",
+        "notify_onebot_user_id": str(ob.get("user_id") or ""),
+        "notify_onebot_group_id": str(ob.get("group_id") or ""),
     }
 
 
@@ -191,6 +236,13 @@ def _submitted_task_values(form) -> dict:
     result["notify_email_smtp_from_name"] = result["notify_email_smtp_from_name"] or "Webhook Hub"
     result["notify_pp_template"] = result["notify_pp_template"] or "txt"
     result["notify_xt_api_base"] = result["notify_xt_api_base"] or XXTUI_DEFAULT_BASE
+    result["notify_bark_server"] = result["notify_bark_server"] or "https://api.day.app"
+    result["notify_sc_api_base"] = result["notify_sc_api_base"] or "https://sctapi.ftqq.com"
+    result["notify_gotify_priority"] = result["notify_gotify_priority"] or "5"
+    result["notify_ntfy_server"] = result["notify_ntfy_server"] or "https://ntfy.sh"
+    result["notify_ntfy_priority"] = result["notify_ntfy_priority"] or "3"
+    result["notify_tg_api_base"] = result["notify_tg_api_base"] or "https://api.telegram.org"
+    result["notify_onebot_api_base"] = result["notify_onebot_api_base"] or "http://127.0.0.1:3000"
     return result
 
 
@@ -300,6 +352,146 @@ def _parse_and_validate_notifiers(values: dict, existing: dict | None, errors: l
                     "channel": channel,
                 },
             })
+        elif ctype == "feishu":
+            url = values.get("notify_feishu_url") or ""
+            if not (url.startswith("http://") or url.startswith("https://")):
+                errors.append("飞书机器人 Webhook 地址需以 http:// 或 https:// 开头。")
+            secret = values.get("notify_feishu_secret") or str(old.get("secret") or "")
+            notifiers.append({
+                "type": "feishu",
+                "config": {"webhook_url": url, "secret": secret},
+            })
+        elif ctype == "wecom":
+            url = values.get("notify_wecom_url") or ""
+            if not (url.startswith("http://") or url.startswith("https://")):
+                errors.append("企业微信机器人 Webhook 地址需以 http:// 或 https:// 开头。")
+            notifiers.append({
+                "type": "wecom",
+                "config": {"webhook_url": url},
+            })
+        elif ctype == "dingtalk":
+            url = values.get("notify_dingtalk_url") or ""
+            if not (url.startswith("http://") or url.startswith("https://")):
+                errors.append("钉钉机器人 Webhook 地址需以 http:// 或 https:// 开头。")
+            secret = values.get("notify_dingtalk_secret") or str(old.get("secret") or "")
+            notifiers.append({
+                "type": "dingtalk",
+                "config": {"webhook_url": url, "secret": secret},
+            })
+        elif ctype == "bark":
+            server = values.get("notify_bark_server") or "https://api.day.app"
+            if not (server.startswith("http://") or server.startswith("https://")):
+                errors.append("Bark 服务器地址需以 http:// 或 https:// 开头。")
+            key = values.get("notify_bark_key") or str(old.get("key") or "")
+            if not key:
+                errors.append("Bark 通知需要填写设备 Key。")
+            notifiers.append({
+                "type": "bark",
+                "config": {
+                    "server": server.rstrip("/"),
+                    "key": key,
+                    "group": values.get("notify_bark_group") or "",
+                },
+            })
+        elif ctype == "serverchan":
+            sendkey = values.get("notify_sc_key") or str(old.get("sendkey") or "")
+            if not sendkey:
+                errors.append("Server酱通知需要填写 SendKey。")
+            api_base = values.get("notify_sc_api_base") or "https://sctapi.ftqq.com"
+            if not (api_base.startswith("http://") or api_base.startswith("https://")):
+                errors.append("Server酱接口地址需以 http:// 或 https:// 开头。")
+            notifiers.append({
+                "type": "serverchan",
+                "config": {"sendkey": sendkey, "api_base": api_base.rstrip("/")},
+            })
+        elif ctype == "gotify":
+            server = values.get("notify_gotify_server") or ""
+            if not (server.startswith("http://") or server.startswith("https://")):
+                errors.append("Gotify 服务器地址需以 http:// 或 https:// 开头（如 https://gotify.example.com）。")
+            token = values.get("notify_gotify_token") or str(old.get("token") or "")
+            if not token:
+                errors.append("Gotify 通知需要填写应用 Token。")
+            try:
+                priority = int(values.get("notify_gotify_priority") or "5")
+            except (TypeError, ValueError):
+                priority = -1
+            if priority < 0 or priority > 10:
+                errors.append("Gotify 优先级需为 0~10 的整数。")
+            notifiers.append({
+                "type": "gotify",
+                "config": {
+                    "server": server.rstrip("/"),
+                    "token": token,
+                    "priority": priority if priority >= 0 else 5,
+                },
+            })
+        elif ctype == "ntfy":
+            server = values.get("notify_ntfy_server") or "https://ntfy.sh"
+            if not (server.startswith("http://") or server.startswith("https://")):
+                errors.append("ntfy 服务器地址需以 http:// 或 https:// 开头。")
+            topic = values.get("notify_ntfy_topic") or ""
+            if not topic:
+                errors.append("ntfy 通知需要填写 Topic。")
+            token = values.get("notify_ntfy_token") or str(old.get("token") or "")
+            try:
+                priority = int(values.get("notify_ntfy_priority") or "3")
+            except (TypeError, ValueError):
+                priority = -1
+            if priority < 1 or priority > 5:
+                errors.append("ntfy 优先级需为 1~5 的整数。")
+            notifiers.append({
+                "type": "ntfy",
+                "config": {
+                    "server": server.rstrip("/"),
+                    "topic": topic,
+                    "token": token,
+                    "priority": priority if priority >= 1 else 3,
+                },
+            })
+        elif ctype == "telegram":
+            token = values.get("notify_tg_token") or str(old.get("bot_token") or "")
+            if not token:
+                errors.append("Telegram 通知需要填写 Bot Token。")
+            chat_id = values.get("notify_tg_chat_id") or ""
+            if not chat_id:
+                errors.append("Telegram 通知需要填写 Chat ID。")
+            api_base = values.get("notify_tg_api_base") or "https://api.telegram.org"
+            if not (api_base.startswith("http://") or api_base.startswith("https://")):
+                errors.append("Telegram API 地址需以 http:// 或 https:// 开头。")
+            notifiers.append({
+                "type": "telegram",
+                "config": {
+                    "bot_token": token,
+                    "chat_id": chat_id,
+                    "api_base": api_base.rstrip("/"),
+                },
+            })
+        elif ctype == "discord":
+            url = values.get("notify_discord_url") or ""
+            if not (url.startswith("http://") or url.startswith("https://")):
+                errors.append("Discord Webhook 地址需以 http:// 或 https:// 开头。")
+            notifiers.append({
+                "type": "discord",
+                "config": {"webhook_url": url},
+            })
+        elif ctype == "onebot":
+            api_base = values.get("notify_onebot_api_base") or "http://127.0.0.1:3000"
+            if not (api_base.startswith("http://") or api_base.startswith("https://")):
+                errors.append("OneBot API 地址需以 http:// 或 https:// 开头。")
+            token = values.get("notify_onebot_token") or str(old.get("token") or "")
+            user_id = values.get("notify_onebot_user_id") or ""
+            group_id = values.get("notify_onebot_group_id") or ""
+            if not user_id and not group_id:
+                errors.append("OneBot 通知需至少填写 QQ 号或群号。")
+            notifiers.append({
+                "type": "onebot",
+                "config": {
+                    "api_base": api_base.rstrip("/"),
+                    "token": token,
+                    "user_id": user_id,
+                    "group_id": group_id,
+                },
+            })
     if not selected:
         errors.append("请至少配置一种通知渠道。")
     return notifiers
@@ -395,15 +587,34 @@ def _parse_and_validate_task(form, existing: dict | None, titles: list[dict]):
 
 
 def _existing_token_masks(task: dict | None) -> dict[str, str]:
-    masks = {"pushplus": "", "xxtui": "", "email": ""}
+    masks = {
+        "pushplus": "", "xxtui": "", "email": "",
+        "feishu_secret": "", "dingtalk_secret": "",
+        "bark_key": "", "serverchan_key": "",
+        "gotify_token": "", "ntfy_token": "",
+        "telegram_token": "", "onebot_token": "",
+    }
+    secret_map = {
+        "email": ("email", "smtp_password"),
+        "pushplus": ("pushplus", "token"),
+        "xxtui": ("xxtui", "token"),
+        "feishu": ("feishu_secret", "secret"),
+        "dingtalk": ("dingtalk_secret", "secret"),
+        "bark": ("bark_key", "key"),
+        "serverchan": ("serverchan_key", "sendkey"),
+        "gotify": ("gotify_token", "token"),
+        "ntfy": ("ntfy_token", "token"),
+        "telegram": ("telegram_token", "bot_token"),
+        "onebot": ("onebot_token", "token"),
+    }
     for notifier in (task or {}).get("notifiers") or []:
         if not isinstance(notifier, dict):
             continue
         ctype = notifier.get("type")
-        if ctype in masks:
+        if ctype in secret_map:
+            key_name, field_name = secret_map[ctype]
             cfg = notifier.get("config") or {}
-            secret = cfg.get("smtp_password") if ctype == "email" else cfg.get("token")
-            masks[ctype] = _mask(secret)
+            masks[key_name] = _mask(cfg.get(field_name))
     return masks
 
 

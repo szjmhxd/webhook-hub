@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
+import hmac
 import json
 import logging
 import re
 import smtplib
 import ssl
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -26,8 +30,18 @@ CHANNEL_TYPES = {
     "webhook": "Webhook",
     "websocket": "WebSocket",
     "email": "邮箱",
+    "feishu": "飞书机器人",
+    "wecom": "企业微信机器人",
+    "dingtalk": "钉钉机器人",
+    "bark": "Bark",
+    "serverchan": "Server酱",
+    "gotify": "Gotify",
+    "ntfy": "ntfy",
     "pushplus": "PushPlus",
     "xxtui": "XXTUI",
+    "telegram": "Telegram",
+    "discord": "Discord",
+    "onebot": "OneBot",
 }
 XXTUI_CHANNELS = {
     "": "默认（WX_MP 微信公众号）",
@@ -283,6 +297,21 @@ def describe_notifiers(notifiers: list[dict[str, Any]] | None) -> str:
             detail = f"群组 {cfg.get('topic') or '无'} · Token {_mask(cfg.get('token'))}"
         elif ctype == "xxtui":
             detail = f"通道 {cfg.get('channel') or '默认'} · Key {_mask(cfg.get('token'))}"
+        elif ctype in ("feishu", "wecom", "dingtalk", "discord"):
+            detail = str(cfg.get("webhook_url") or "未配置 Webhook")
+        elif ctype == "bark":
+            detail = f"服务器 {cfg.get('server') or 'https://api.day.app'} · Key {_mask(cfg.get('key'))}"
+        elif ctype == "serverchan":
+            detail = f"SendKey {_mask(cfg.get('sendkey'))}"
+        elif ctype == "gotify":
+            detail = f"服务器 {cfg.get('server') or '未配置'} · Token {_mask(cfg.get('token'))}"
+        elif ctype == "ntfy":
+            detail = f"{cfg.get('server') or 'https://ntfy.sh'}/{cfg.get('topic') or '未配置主题'}"
+        elif ctype == "telegram":
+            detail = f"Chat {cfg.get('chat_id') or '未配置'} · Token {_mask(cfg.get('bot_token'))}"
+        elif ctype == "onebot":
+            target = f"群 {cfg.get('group_id')}" if cfg.get("group_id") else f"用户 {cfg.get('user_id') or '未配置'}"
+            detail = f"{cfg.get('api_base') or '未配置地址'} · {target}"
         else:
             detail = ""
         parts.append(f"{label}（{detail}）" if detail else label)
@@ -662,6 +691,211 @@ def send_xxtui(config: dict[str, Any], subject: str, body: str) -> str:
     return "ok"
 
 
+def _require_url(value: Any, label: str) -> str:
+    url = str(value or "").strip()
+    if not url:
+        raise RuntimeError(f"{label}未配置")
+    if not url.startswith(("http://", "https://")):
+        raise RuntimeError(f"{label}必须以 http:// 或 https:// 开头")
+    return url
+
+
+def _post_form(url: str, form: dict[str, Any], headers: dict[str, str] | None = None) -> tuple[int, str]:
+    req_headers = {
+        "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
+        "Accept": "application/json",
+    }
+    req_headers.update(headers or {})
+    req = urllib.request.Request(
+        url,
+        data=urllib.parse.urlencode(form).encode("utf-8"),
+        headers=req_headers,
+        method="POST",
+    )
+    return _http_read(req)
+
+
+def send_feishu(config: dict[str, Any], subject: str, body: str) -> str:
+    url = _require_url(config.get("webhook_url"), "飞书 Webhook 地址")
+    payload: dict[str, Any] = {
+        "msg_type": "text",
+        "content": {"text": f"{subject}\n\n{body}"},
+    }
+    secret = str(config.get("secret") or "").strip()
+    if secret:
+        timestamp = str(int(time.time()))
+        string_to_sign = f"{timestamp}\n{secret}"
+        sign = base64.b64encode(
+            hmac.new(string_to_sign.encode("utf-8"), b"", hashlib.sha256).digest()
+        ).decode("utf-8")
+        payload["timestamp"] = timestamp
+        payload["sign"] = sign
+    result = _post_json(url, payload)
+    code = result.get("code", result.get("StatusCode")) if isinstance(result, dict) else None
+    if code not in (None, 0):
+        raise RuntimeError(f"飞书返回失败：{result.get('msg') or result.get('StatusMessage') or result}")
+    return "ok"
+
+
+def send_wecom(config: dict[str, Any], subject: str, body: str) -> str:
+    url = _require_url(config.get("webhook_url"), "企业微信 Webhook 地址")
+    payload = {"msgtype": "text", "text": {"content": f"{subject}\n\n{body}"}}
+    result = _post_json(url, payload)
+    code = result.get("errcode") if isinstance(result, dict) else None
+    if code not in (None, 0):
+        raise RuntimeError(f"企业微信返回失败：{result.get('errmsg') or result}")
+    return "ok"
+
+
+def send_dingtalk(config: dict[str, Any], subject: str, body: str) -> str:
+    url = _require_url(config.get("webhook_url"), "钉钉 Webhook 地址")
+    secret = str(config.get("secret") or "").strip()
+    if secret:
+        timestamp = str(int(time.time() * 1000))
+        string_to_sign = f"{timestamp}\n{secret}"
+        sign = base64.b64encode(
+            hmac.new(secret.encode("utf-8"), string_to_sign.encode("utf-8"), hashlib.sha256).digest()
+        ).decode("utf-8")
+        query = urllib.parse.urlencode({"timestamp": timestamp, "sign": sign})
+        url += ("&" if "?" in url else "?") + query
+    payload = {"msgtype": "text", "text": {"content": f"{subject}\n\n{body}"}}
+    result = _post_json(url, payload)
+    code = result.get("errcode") if isinstance(result, dict) else None
+    if code not in (None, 0):
+        raise RuntimeError(f"钉钉返回失败：{result.get('errmsg') or result}")
+    return "ok"
+
+
+def send_bark(config: dict[str, Any], subject: str, body: str) -> str:
+    server = str(config.get("server") or "https://api.day.app").strip().rstrip("/")
+    _require_url(server, "Bark 服务器地址")
+    key = str(config.get("key") or "").strip()
+    if not key:
+        raise RuntimeError("Bark 设备 Key 未配置")
+    payload: dict[str, Any] = {"device_key": key, "title": subject, "body": body}
+    group = str(config.get("group") or "").strip()
+    if group:
+        payload["group"] = group
+    result = _post_json(f"{server}/push", payload)
+    code = result.get("code") if isinstance(result, dict) else None
+    if code not in (None, 200):
+        raise RuntimeError(f"Bark 返回失败：{result.get('message') or result}")
+    return "ok"
+
+
+def send_serverchan(config: dict[str, Any], subject: str, body: str) -> str:
+    key = str(config.get("sendkey") or "").strip()
+    if not key:
+        raise RuntimeError("Server酱 SendKey 未配置")
+    base = str(config.get("api_base") or "https://sctapi.ftqq.com").strip().rstrip("/")
+    _require_url(base, "Server酱接口地址")
+    url = f"{base}/{urllib.parse.quote(key, safe='')}.send"
+    status, text = _post_form(url, {"title": subject[:32], "desp": body})
+    if status >= 400:
+        raise RuntimeError(f"HTTP {status}: {text[:200]}")
+    try:
+        result = json.loads(text) if text.strip() else {}
+    except json.JSONDecodeError:
+        result = {}
+    code = result.get("code") if isinstance(result, dict) else None
+    if code not in (None, 0):
+        raise RuntimeError(f"Server酱返回失败：{result.get('message') or result.get('msg') or result}")
+    return "ok"
+
+
+def send_gotify(config: dict[str, Any], subject: str, body: str) -> str:
+    server = _require_url(config.get("server"), "Gotify 服务器地址").rstrip("/")
+    token = str(config.get("token") or "").strip()
+    if not token:
+        raise RuntimeError("Gotify Token 未配置")
+    try:
+        priority = int(config.get("priority") if config.get("priority") not in (None, "") else 5)
+    except (TypeError, ValueError):
+        raise RuntimeError("Gotify 优先级必须是整数")
+    url = f"{server}/message?token={urllib.parse.quote(token, safe='')}"
+    result = _post_json(url, {"title": subject, "message": body, "priority": priority})
+    if isinstance(result, dict) and result.get("error"):
+        raise RuntimeError(f"Gotify 返回失败：{result.get('error')}")
+    return "ok"
+
+
+def send_ntfy(config: dict[str, Any], subject: str, body: str) -> str:
+    server = str(config.get("server") or "https://ntfy.sh").strip().rstrip("/")
+    _require_url(server, "ntfy 服务器地址")
+    topic = str(config.get("topic") or "").strip()
+    if not topic:
+        raise RuntimeError("ntfy Topic 未配置")
+    try:
+        priority = int(config.get("priority") if config.get("priority") not in (None, "") else 3)
+    except (TypeError, ValueError):
+        raise RuntimeError("ntfy 优先级必须是 1-5 的整数")
+    payload: dict[str, Any] = {"topic": topic, "title": subject, "message": body, "priority": priority}
+    headers: dict[str, str] = {}
+    token = str(config.get("token") or "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    result = _post_json(f"{server}/", payload, headers=headers)
+    if isinstance(result, dict) and result.get("error"):
+        raise RuntimeError(f"ntfy 返回失败：{result.get('error')}")
+    return "ok"
+
+
+def send_telegram(config: dict[str, Any], subject: str, body: str) -> str:
+    token = str(config.get("bot_token") or "").strip()
+    if not token:
+        raise RuntimeError("Telegram Bot Token 未配置")
+    chat_id = str(config.get("chat_id") or "").strip()
+    if not chat_id:
+        raise RuntimeError("Telegram Chat ID 未配置")
+    api_base = str(config.get("api_base") or "https://api.telegram.org").strip().rstrip("/")
+    _require_url(api_base, "Telegram API 地址")
+    url = f"{api_base}/bot{urllib.parse.quote(token, safe=':')}/sendMessage"
+    text = f"{subject}\n\n{body}"
+    result = _post_json(url, {"chat_id": chat_id, "text": text[:4096], "disable_web_page_preview": True})
+    if isinstance(result, dict) and result.get("ok") is False:
+        raise RuntimeError(f"Telegram 返回失败：{result.get('description') or result}")
+    return "ok"
+
+
+def send_discord(config: dict[str, Any], subject: str, body: str) -> str:
+    url = _require_url(config.get("webhook_url"), "Discord Webhook 地址")
+    content = f"{subject}\n\n{body}"[:2000]
+    _post_json(url, {"content": content, "allowed_mentions": {"parse": []}})
+    return "ok"
+
+
+def send_onebot(config: dict[str, Any], subject: str, body: str) -> str:
+    api_base = _require_url(config.get("api_base") or "http://127.0.0.1:3000", "OneBot API 地址").rstrip("/")
+    token = str(config.get("token") or "").strip()
+    group_id = str(config.get("group_id") or "").strip()
+    user_id = str(config.get("user_id") or "").strip()
+    if not group_id and not user_id:
+        raise RuntimeError("OneBot 群号或 QQ 号至少填写一个")
+    message = f"{subject}\n\n{body}"
+    if group_id:
+        url = f"{api_base}/send_group_msg"
+        payload: dict[str, Any] = {
+            "group_id": int(group_id) if group_id.isdigit() else group_id,
+            "message": message,
+        }
+    else:
+        url = f"{api_base}/send_private_msg"
+        payload = {
+            "user_id": int(user_id) if user_id.isdigit() else user_id,
+            "message": message,
+        }
+    headers: dict[str, str] = {}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    result = _post_json(url, payload, headers=headers)
+    if isinstance(result, dict):
+        retcode = result.get("retcode")
+        status = str(result.get("status") or "")
+        if retcode not in (None, 0) or status == "failed":
+            raise RuntimeError(f"OneBot 返回失败：{result.get('message') or result.get('wording') or result}")
+    return "ok"
+
+
 def send_notification(settings, channel: dict[str, Any], notif: dict[str, Any]) -> str:
     ctype = channel.get("type") or ""
     config = channel.get("config") or {}
@@ -674,10 +908,30 @@ def send_notification(settings, channel: dict[str, Any], notif: dict[str, Any]) 
         return send_websocket(config, subject, body, payload)
     if ctype == "email":
         return send_email(settings, config, subject, body)
+    if ctype == "feishu":
+        return send_feishu(config, subject, body)
+    if ctype == "wecom":
+        return send_wecom(config, subject, body)
+    if ctype == "dingtalk":
+        return send_dingtalk(config, subject, body)
+    if ctype == "bark":
+        return send_bark(config, subject, body)
+    if ctype == "serverchan":
+        return send_serverchan(config, subject, body)
+    if ctype == "gotify":
+        return send_gotify(config, subject, body)
+    if ctype == "ntfy":
+        return send_ntfy(config, subject, body)
     if ctype == "pushplus":
         return send_pushplus(config, subject, body)
     if ctype == "xxtui":
         return send_xxtui(config, subject, body)
+    if ctype == "telegram":
+        return send_telegram(config, subject, body)
+    if ctype == "discord":
+        return send_discord(config, subject, body)
+    if ctype == "onebot":
+        return send_onebot(config, subject, body)
     raise RuntimeError(f"不支持的通知渠道类型：{ctype}")
 
 

@@ -344,6 +344,225 @@
       </div>
       <span class="field-hint">在 xxtui.com 登录后复制专属 URL，把 <span class="mono">xxtui/</span> 后面的 API Key 填到上面；推送通道留默认则发到微信公众号，也可在 xxtui 后台配置渠道聚合后不选通道。</span>
     </div>
+
+    <div class="check-row">
+      <input type="checkbox" id="nt-feishu" name="notify_types" value="feishu" {% if 'feishu' in values.notify_types %}checked{% endif %}>
+      <label for="nt-feishu"><strong>飞书机器人</strong> <span class="t-footnote t-secondary"> · 自定义群机器人 Webhook，可选加签密钥</span></label>
+    </div>
+    <div class="notifier-block{% if 'feishu' not in values.notify_types %} hidden{% endif %}" data-notifier-section="feishu">
+      <div class="field-group">
+        <label class="field-label" for="f-nt-feishu-url">Webhook 地址</label>
+        <input class="field field--mono" id="f-nt-feishu-url" name="notify_feishu_url" type="url" value="{{ values.notify_feishu_url }}"
+               placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." autocomplete="off" spellcheck="false">
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="f-nt-feishu-secret">加签密钥（可选）</label>
+        <input class="field field--mono" id="f-nt-feishu-secret" name="notify_feishu_secret" type="password" value=""
+               placeholder="{% if existing_tokens.feishu_secret %}当前：{{ existing_tokens.feishu_secret }}（留空不修改）{% else %}群机器人安全设置里的签名密钥{% endif %}"
+               autocomplete="new-password" spellcheck="false">
+      </div>
+    </div>
+
+    <div class="check-row">
+      <input type="checkbox" id="nt-wecom" name="notify_types" value="wecom" {% if 'wecom' in values.notify_types %}checked{% endif %}>
+      <label for="nt-wecom"><strong>企业微信机器人</strong> <span class="t-footnote t-secondary"> · 群机器人 Webhook</span></label>
+    </div>
+    <div class="notifier-block{% if 'wecom' not in values.notify_types %} hidden{% endif %}" data-notifier-section="wecom">
+      <div class="field-group">
+        <label class="field-label" for="f-nt-wecom-url">Webhook 地址</label>
+        <input class="field field--mono" id="f-nt-wecom-url" name="notify_wecom_url" type="url" value="{{ values.notify_wecom_url }}"
+               placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..." autocomplete="off" spellcheck="false">
+      </div>
+    </div>
+
+    <div class="check-row">
+      <input type="checkbox" id="nt-dingtalk" name="notify_types" value="dingtalk" {% if 'dingtalk' in values.notify_types %}checked{% endif %}>
+      <label for="nt-dingtalk"><strong>钉钉机器人</strong> <span class="t-footnote t-secondary"> · 群机器人 Webhook，可选加签密钥</span></label>
+    </div>
+    <div class="notifier-block{% if 'dingtalk' not in values.notify_types %} hidden{% endif %}" data-notifier-section="dingtalk">
+      <div class="field-group">
+        <label class="field-label" for="f-nt-dingtalk-url">Webhook 地址</label>
+        <input class="field field--mono" id="f-nt-dingtalk-url" name="notify_dingtalk_url" type="url" value="{{ values.notify_dingtalk_url }}"
+               placeholder="https://oapi.dingtalk.com/robot/send?access_token=..." autocomplete="off" spellcheck="false">
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="f-nt-dingtalk-secret">加签密钥（可选）</label>
+        <input class="field field--mono" id="f-nt-dingtalk-secret" name="notify_dingtalk_secret" type="password" value=""
+               placeholder="{% if existing_tokens.dingtalk_secret %}当前：{{ existing_tokens.dingtalk_secret }}（留空不修改）{% else %}安全设置里的 SEC 开头密钥{% endif %}"
+               autocomplete="new-password" spellcheck="false">
+      </div>
+      <span class="field-hint">如果钉钉机器人用关键词安全设置，请在任务名称里包含对应关键词，消息标题会带上任务名称。</span>
+    </div>
+
+    <div class="check-row">
+      <input type="checkbox" id="nt-bark" name="notify_types" value="bark" {% if 'bark' in values.notify_types %}checked{% endif %}>
+      <label for="nt-bark"><strong>Bark</strong> <span class="t-footnote t-secondary"> · iPhone 推送（支持自建 Bark 服务）</span></label>
+    </div>
+    <div class="notifier-block{% if 'bark' not in values.notify_types %} hidden{% endif %}" data-notifier-section="bark">
+      <div class="filter-grid">
+        <div class="field-group">
+          <label class="field-label" for="f-nt-bark-server">服务器地址</label>
+          <input class="field field--mono" id="f-nt-bark-server" name="notify_bark_server" type="url"
+                 value="{{ values.notify_bark_server or 'https://api.day.app' }}" placeholder="https://api.day.app">
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="f-nt-bark-key">设备 Key</label>
+          <input class="field field--mono" id="f-nt-bark-key" name="notify_bark_key" type="password" value=""
+                 placeholder="{% if existing_tokens.bark_key %}当前：{{ existing_tokens.bark_key }}（留空不修改）{% else %}Bark App 里的设备 Key{% endif %}"
+                 autocomplete="new-password" spellcheck="false">
+        </div>
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="f-nt-bark-group">分组（可选）</label>
+        <input class="field" id="f-nt-bark-group" name="notify_bark_group" type="text" value="{{ values.notify_bark_group }}" placeholder="如 Webhook Hub">
+      </div>
+    </div>
+
+    <div class="check-row">
+      <input type="checkbox" id="nt-serverchan" name="notify_types" value="serverchan" {% if 'serverchan' in values.notify_types %}checked{% endif %}>
+      <label for="nt-serverchan"><strong>Server酱</strong> <span class="t-footnote t-secondary"> · 微信推送（Turbo / Server酱³）</span></label>
+    </div>
+    <div class="notifier-block{% if 'serverchan' not in values.notify_types %} hidden{% endif %}" data-notifier-section="serverchan">
+      <div class="field-group">
+        <label class="field-label" for="f-nt-sc-key">SendKey</label>
+        <input class="field field--mono" id="f-nt-sc-key" name="notify_sc_key" type="password" value=""
+               placeholder="{% if existing_tokens.serverchan_key %}当前：{{ existing_tokens.serverchan_key }}（留空不修改）{% else %}Server酱 SendKey{% endif %}"
+               autocomplete="new-password" spellcheck="false">
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="f-nt-sc-api-base">接口地址</label>
+        <input class="field field--mono" id="f-nt-sc-api-base" name="notify_sc_api_base" type="url"
+               value="{{ values.notify_sc_api_base or 'https://sctapi.ftqq.com' }}" placeholder="https://sctapi.ftqq.com">
+        <span class="field-hint">Server酱 Turbo 用默认 <span class="mono">https://sctapi.ftqq.com</span>；Server酱³ 填 <span class="mono">https://你的uid.push.ft07.com/send</span>。</span>
+      </div>
+    </div>
+
+    <div class="check-row">
+      <input type="checkbox" id="nt-gotify" name="notify_types" value="gotify" {% if 'gotify' in values.notify_types %}checked{% endif %}>
+      <label for="nt-gotify"><strong>Gotify</strong> <span class="t-footnote t-secondary"> · 自建推送服务</span></label>
+    </div>
+    <div class="notifier-block{% if 'gotify' not in values.notify_types %} hidden{% endif %}" data-notifier-section="gotify">
+      <div class="filter-grid">
+        <div class="field-group">
+          <label class="field-label" for="f-nt-gotify-server">服务器地址</label>
+          <input class="field field--mono" id="f-nt-gotify-server" name="notify_gotify_server" type="url"
+                 value="{{ values.notify_gotify_server }}" placeholder="https://gotify.example.com" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="f-nt-gotify-priority">优先级（0-10）</label>
+          <input class="field field--mono" id="f-nt-gotify-priority" name="notify_gotify_priority" type="number" min="0" max="10" step="1"
+                 value="{{ values.notify_gotify_priority or '5' }}" inputmode="numeric">
+        </div>
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="f-nt-gotify-token">应用 Token</label>
+        <input class="field field--mono" id="f-nt-gotify-token" name="notify_gotify_token" type="password" value=""
+               placeholder="{% if existing_tokens.gotify_token %}当前：{{ existing_tokens.gotify_token }}（留空不修改）{% else %}Gotify 应用 Token{% endif %}"
+               autocomplete="new-password" spellcheck="false">
+      </div>
+    </div>
+
+    <div class="check-row">
+      <input type="checkbox" id="nt-ntfy" name="notify_types" value="ntfy" {% if 'ntfy' in values.notify_types %}checked{% endif %}>
+      <label for="nt-ntfy"><strong>ntfy</strong> <span class="t-footnote t-secondary"> · 开源轻量推送，支持 ntfy.sh 或自建</span></label>
+    </div>
+    <div class="notifier-block{% if 'ntfy' not in values.notify_types %} hidden{% endif %}" data-notifier-section="ntfy">
+      <div class="filter-grid">
+        <div class="field-group">
+          <label class="field-label" for="f-nt-ntfy-server">服务器地址</label>
+          <input class="field field--mono" id="f-nt-ntfy-server" name="notify_ntfy_server" type="url"
+                 value="{{ values.notify_ntfy_server or 'https://ntfy.sh' }}" placeholder="https://ntfy.sh">
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="f-nt-ntfy-topic">Topic</label>
+          <input class="field field--mono" id="f-nt-ntfy-topic" name="notify_ntfy_topic" type="text" value="{{ values.notify_ntfy_topic }}"
+                 placeholder="如 webhook-hub-xxxx" autocomplete="off" spellcheck="false">
+        </div>
+      </div>
+      <div class="filter-grid">
+        <div class="field-group">
+          <label class="field-label" for="f-nt-ntfy-token">访问 Token（可选）</label>
+          <input class="field field--mono" id="f-nt-ntfy-token" name="notify_ntfy_token" type="password" value=""
+                 placeholder="{% if existing_tokens.ntfy_token %}当前：{{ existing_tokens.ntfy_token }}（留空不修改）{% else %}自建 ntfy 开启鉴权时填写 tk_...{% endif %}"
+                 autocomplete="new-password" spellcheck="false">
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="f-nt-ntfy-priority">优先级（1-5）</label>
+          <input class="field field--mono" id="f-nt-ntfy-priority" name="notify_ntfy_priority" type="number" min="1" max="5" step="1"
+                 value="{{ values.notify_ntfy_priority or '3' }}" inputmode="numeric">
+        </div>
+      </div>
+    </div>
+
+    <div class="check-row">
+      <input type="checkbox" id="nt-telegram" name="notify_types" value="telegram" {% if 'telegram' in values.notify_types %}checked{% endif %}>
+      <label for="nt-telegram"><strong>Telegram</strong> <span class="t-footnote t-secondary"> · Bot API 发送消息</span></label>
+    </div>
+    <div class="notifier-block{% if 'telegram' not in values.notify_types %} hidden{% endif %}" data-notifier-section="telegram">
+      <div class="filter-grid">
+        <div class="field-group">
+          <label class="field-label" for="f-nt-tg-token">Bot Token</label>
+          <input class="field field--mono" id="f-nt-tg-token" name="notify_tg_token" type="password" value=""
+                 placeholder="{% if existing_tokens.telegram_token %}当前：{{ existing_tokens.telegram_token }}（留空不修改）{% else %}从 @BotFather 获取的 Token{% endif %}"
+                 autocomplete="new-password" spellcheck="false">
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="f-nt-tg-chat-id">Chat ID</label>
+          <input class="field field--mono" id="f-nt-tg-chat-id" name="notify_tg_chat_id" type="text" value="{{ values.notify_tg_chat_id }}"
+                 placeholder="用户、群组或频道的 Chat ID" autocomplete="off" spellcheck="false">
+        </div>
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="f-nt-tg-api-base">API 地址（可选）</label>
+        <input class="field field--mono" id="f-nt-tg-api-base" name="notify_tg_api_base" type="url"
+               value="{{ values.notify_tg_api_base or 'https://api.telegram.org' }}" placeholder="https://api.telegram.org">
+      </div>
+    </div>
+
+    <div class="check-row">
+      <input type="checkbox" id="nt-discord" name="notify_types" value="discord" {% if 'discord' in values.notify_types %}checked{% endif %}>
+      <label for="nt-discord"><strong>Discord</strong> <span class="t-footnote t-secondary"> · 频道 Webhook</span></label>
+    </div>
+    <div class="notifier-block{% if 'discord' not in values.notify_types %} hidden{% endif %}" data-notifier-section="discord">
+      <div class="field-group">
+        <label class="field-label" for="f-nt-discord-url">Webhook 地址</label>
+        <input class="field field--mono" id="f-nt-discord-url" name="notify_discord_url" type="url" value="{{ values.notify_discord_url }}"
+               placeholder="https://discord.com/api/webhooks/..." autocomplete="off" spellcheck="false">
+      </div>
+    </div>
+
+    <div class="check-row">
+      <input type="checkbox" id="nt-onebot" name="notify_types" value="onebot" {% if 'onebot' in values.notify_types %}checked{% endif %}>
+      <label for="nt-onebot"><strong>OneBot</strong> <span class="t-footnote t-secondary"> · QQ 机器人（OneBot v11 HTTP API）</span></label>
+    </div>
+    <div class="notifier-block{% if 'onebot' not in values.notify_types %} hidden{% endif %}" data-notifier-section="onebot">
+      <div class="filter-grid">
+        <div class="field-group">
+          <label class="field-label" for="f-nt-onebot-api-base">API 地址</label>
+          <input class="field field--mono" id="f-nt-onebot-api-base" name="notify_onebot_api_base" type="url"
+                 value="{{ values.notify_onebot_api_base or 'http://127.0.0.1:3000' }}" placeholder="http://127.0.0.1:3000">
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="f-nt-onebot-token">访问 Token（可选）</label>
+          <input class="field field--mono" id="f-nt-onebot-token" name="notify_onebot_token" type="password" value=""
+                 placeholder="{% if existing_tokens.onebot_token %}当前：{{ existing_tokens.onebot_token }}（留空不修改）{% else %}OneBot 配置的 access_token{% endif %}"
+                 autocomplete="new-password" spellcheck="false">
+        </div>
+      </div>
+      <div class="filter-grid">
+        <div class="field-group">
+          <label class="field-label" for="f-nt-onebot-group-id">群号（优先）</label>
+          <input class="field field--mono" id="f-nt-onebot-group-id" name="notify_onebot_group_id" type="text" value="{{ values.notify_onebot_group_id }}"
+                 placeholder="发送到群聊时填写群号" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="f-nt-onebot-user-id">QQ 号（私聊）</label>
+          <input class="field field--mono" id="f-nt-onebot-user-id" name="notify_onebot_user_id" type="text" value="{{ values.notify_onebot_user_id }}"
+                 placeholder="私聊发送时填写 QQ 号" autocomplete="off" spellcheck="false">
+        </div>
+      </div>
+      <span class="field-hint">群号和 QQ 号同时填写时优先发到群聊；适配 NapCat / LLOneBot / Lagrange 等 OneBot v11 实现。</span>
+    </div>
   </section>
 
   <div class="card-actions mt-4">
