@@ -351,11 +351,15 @@ def test_describe_notifiers_masks_tokens():
         {"type": "pushplus", "config": {"token": "ptoken-123456", "topic": "g1"}},
         {"type": "xxtui", "config": {"token": "xtoken-123456", "channel": "wx"}},
         {"type": "webhook", "config": {"url": "http://x"}},
+        {"type": "feishu", "config": {"webhook_url": "https://open.feishu.cn/hook/secret-token-123"}},
+        {"type": "ntfy", "config": {"server": "https://ntfy.sh", "topic": "mytopic"}},
     ])
     assert "邮箱（a@b.com）" in text
     assert "PushPlus" in text and "ptoken-123456" not in text
     assert "XXTUI" in text and "xtoken-123456" not in text and "Key" in text
     assert "Webhook（http://x）" in text
+    assert "飞书机器人" in text and "secret-token-123" not in text
+    assert "ntfy（https://ntfy.sh/mytopic）" in text
 
 
 def test_run_task_uses_task_own_notifiers(monkeypatch):
@@ -535,7 +539,9 @@ def test_task_supports_extended_notification_channels():
     # 编辑页不泄露任何保存的密钥，并显示脱敏占位
     edit = client.get("/admin/tasks/1/edit")
     for secret in ("fsecret-123456", "dsecret-123456", "barkkey-123456", "SCT123456",
-                   "gotify-token-1", "tk_123456", "123456:ABC-token", "onebot-secret"):
+                   "gotify-token-1", "tk_123456", "123456:ABC-token", "onebot-secret",
+                   "open-apis/bot/v2/hook/x", "webhook/send?key=w1", "access_token=d1",
+                   "discord.com/api/webhooks/1/x"):
         assert secret not in edit.text
     assert "当前：" in edit.text
     classes = _section_classes(edit.text)

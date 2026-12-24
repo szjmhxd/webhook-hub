@@ -298,7 +298,7 @@ def describe_notifiers(notifiers: list[dict[str, Any]] | None) -> str:
         elif ctype == "xxtui":
             detail = f"通道 {cfg.get('channel') or '默认'} · Key {_mask(cfg.get('token'))}"
         elif ctype in ("feishu", "wecom", "dingtalk", "discord"):
-            detail = str(cfg.get("webhook_url") or "未配置 Webhook")
+            detail = f"Webhook {_mask(cfg.get('webhook_url')) or '未配置'}"
         elif ctype == "bark":
             detail = f"服务器 {cfg.get('server') or 'https://api.day.app'} · Key {_mask(cfg.get('key'))}"
         elif ctype == "serverchan":

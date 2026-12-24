@@ -352,8 +352,9 @@
     <div class="notifier-block{% if 'feishu' not in values.notify_types %} hidden{% endif %}" data-notifier-section="feishu">
       <div class="field-group">
         <label class="field-label" for="f-nt-feishu-url">Webhook 地址</label>
-        <input class="field field--mono" id="f-nt-feishu-url" name="notify_feishu_url" type="url" value="{{ values.notify_feishu_url }}"
-               placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." autocomplete="off" spellcheck="false">
+        <input class="field field--mono" id="f-nt-feishu-url" name="notify_feishu_url" type="password" value="{{ values.notify_feishu_url }}"
+               placeholder="{% if existing_tokens.feishu_url %}当前：{{ existing_tokens.feishu_url }}（留空不修改）{% else %}https://open.feishu.cn/open-apis/bot/v2/hook/...{% endif %}"
+               autocomplete="new-password" spellcheck="false">
       </div>
       <div class="field-group">
         <label class="field-label" for="f-nt-feishu-secret">加签密钥（可选）</label>
@@ -370,8 +371,9 @@
     <div class="notifier-block{% if 'wecom' not in values.notify_types %} hidden{% endif %}" data-notifier-section="wecom">
       <div class="field-group">
         <label class="field-label" for="f-nt-wecom-url">Webhook 地址</label>
-        <input class="field field--mono" id="f-nt-wecom-url" name="notify_wecom_url" type="url" value="{{ values.notify_wecom_url }}"
-               placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..." autocomplete="off" spellcheck="false">
+        <input class="field field--mono" id="f-nt-wecom-url" name="notify_wecom_url" type="password" value="{{ values.notify_wecom_url }}"
+               placeholder="{% if existing_tokens.wecom_url %}当前：{{ existing_tokens.wecom_url }}（留空不修改）{% else %}https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...{% endif %}"
+               autocomplete="new-password" spellcheck="false">
       </div>
     </div>
 
@@ -382,8 +384,9 @@
     <div class="notifier-block{% if 'dingtalk' not in values.notify_types %} hidden{% endif %}" data-notifier-section="dingtalk">
       <div class="field-group">
         <label class="field-label" for="f-nt-dingtalk-url">Webhook 地址</label>
-        <input class="field field--mono" id="f-nt-dingtalk-url" name="notify_dingtalk_url" type="url" value="{{ values.notify_dingtalk_url }}"
-               placeholder="https://oapi.dingtalk.com/robot/send?access_token=..." autocomplete="off" spellcheck="false">
+        <input class="field field--mono" id="f-nt-dingtalk-url" name="notify_dingtalk_url" type="password" value="{{ values.notify_dingtalk_url }}"
+               placeholder="{% if existing_tokens.dingtalk_url %}当前：{{ existing_tokens.dingtalk_url }}（留空不修改）{% else %}https://oapi.dingtalk.com/robot/send?access_token=...{% endif %}"
+               autocomplete="new-password" spellcheck="false">
       </div>
       <div class="field-group">
         <label class="field-label" for="f-nt-dingtalk-secret">加签密钥（可选）</label>
@@ -526,8 +529,9 @@
     <div class="notifier-block{% if 'discord' not in values.notify_types %} hidden{% endif %}" data-notifier-section="discord">
       <div class="field-group">
         <label class="field-label" for="f-nt-discord-url">Webhook 地址</label>
-        <input class="field field--mono" id="f-nt-discord-url" name="notify_discord_url" type="url" value="{{ values.notify_discord_url }}"
-               placeholder="https://discord.com/api/webhooks/..." autocomplete="off" spellcheck="false">
+        <input class="field field--mono" id="f-nt-discord-url" name="notify_discord_url" type="password" value="{{ values.notify_discord_url }}"
+               placeholder="{% if existing_tokens.discord_url %}当前：{{ existing_tokens.discord_url }}（留空不修改）{% else %}https://discord.com/api/webhooks/...{% endif %}"
+               autocomplete="new-password" spellcheck="false">
       </div>
     </div>
 

@@ -167,10 +167,10 @@ def _task_values(task: dict | None = None, submitted: dict | None = None) -> dic
             else XXTUI_DEFAULT_BASE
         ),
         "notify_xt_channel": xt.get("channel") or "",
-        "notify_feishu_url": feishu.get("webhook_url") or "",
+        "notify_feishu_url": "",
         "notify_feishu_secret": "",
-        "notify_wecom_url": wecom.get("webhook_url") or "",
-        "notify_dingtalk_url": dingtalk.get("webhook_url") or "",
+        "notify_wecom_url": "",
+        "notify_dingtalk_url": "",
         "notify_dingtalk_secret": "",
         "notify_bark_server": bark.get("server") or "https://api.day.app",
         "notify_bark_key": "",
@@ -187,7 +187,7 @@ def _task_values(task: dict | None = None, submitted: dict | None = None) -> dic
         "notify_tg_token": "",
         "notify_tg_chat_id": tg.get("chat_id") or "",
         "notify_tg_api_base": tg.get("api_base") or "https://api.telegram.org",
-        "notify_discord_url": discord.get("webhook_url") or "",
+        "notify_discord_url": "",
         "notify_onebot_api_base": ob.get("api_base") or "http://127.0.0.1:3000",
         "notify_onebot_token": "",
         "notify_onebot_user_id": str(ob.get("user_id") or ""),
@@ -353,7 +353,7 @@ def _parse_and_validate_notifiers(values: dict, existing: dict | None, errors: l
                 },
             })
         elif ctype == "feishu":
-            url = values.get("notify_feishu_url") or ""
+            url = values.get("notify_feishu_url") or str(old.get("webhook_url") or "")
             if not (url.startswith("http://") or url.startswith("https://")):
                 errors.append("飞书机器人 Webhook 地址需以 http:// 或 https:// 开头。")
             secret = values.get("notify_feishu_secret") or str(old.get("secret") or "")
@@ -362,7 +362,7 @@ def _parse_and_validate_notifiers(values: dict, existing: dict | None, errors: l
                 "config": {"webhook_url": url, "secret": secret},
             })
         elif ctype == "wecom":
-            url = values.get("notify_wecom_url") or ""
+            url = values.get("notify_wecom_url") or str(old.get("webhook_url") or "")
             if not (url.startswith("http://") or url.startswith("https://")):
                 errors.append("企业微信机器人 Webhook 地址需以 http:// 或 https:// 开头。")
             notifiers.append({
@@ -370,7 +370,7 @@ def _parse_and_validate_notifiers(values: dict, existing: dict | None, errors: l
                 "config": {"webhook_url": url},
             })
         elif ctype == "dingtalk":
-            url = values.get("notify_dingtalk_url") or ""
+            url = values.get("notify_dingtalk_url") or str(old.get("webhook_url") or "")
             if not (url.startswith("http://") or url.startswith("https://")):
                 errors.append("钉钉机器人 Webhook 地址需以 http:// 或 https:// 开头。")
             secret = values.get("notify_dingtalk_secret") or str(old.get("secret") or "")
@@ -467,7 +467,7 @@ def _parse_and_validate_notifiers(values: dict, existing: dict | None, errors: l
                 },
             })
         elif ctype == "discord":
-            url = values.get("notify_discord_url") or ""
+            url = values.get("notify_discord_url") or str(old.get("webhook_url") or "")
             if not (url.startswith("http://") or url.startswith("https://")):
                 errors.append("Discord Webhook 地址需以 http:// 或 https:// 开头。")
             notifiers.append({
@@ -589,32 +589,35 @@ def _parse_and_validate_task(form, existing: dict | None, titles: list[dict]):
 def _existing_token_masks(task: dict | None) -> dict[str, str]:
     masks = {
         "pushplus": "", "xxtui": "", "email": "",
+        "feishu_url": "", "wecom_url": "", "dingtalk_url": "", "discord_url": "",
         "feishu_secret": "", "dingtalk_secret": "",
         "bark_key": "", "serverchan_key": "",
         "gotify_token": "", "ntfy_token": "",
         "telegram_token": "", "onebot_token": "",
     }
     secret_map = {
-        "email": ("email", "smtp_password"),
-        "pushplus": ("pushplus", "token"),
-        "xxtui": ("xxtui", "token"),
-        "feishu": ("feishu_secret", "secret"),
-        "dingtalk": ("dingtalk_secret", "secret"),
-        "bark": ("bark_key", "key"),
-        "serverchan": ("serverchan_key", "sendkey"),
-        "gotify": ("gotify_token", "token"),
-        "ntfy": ("ntfy_token", "token"),
-        "telegram": ("telegram_token", "bot_token"),
-        "onebot": ("onebot_token", "token"),
+        "email": [("email", "smtp_password")],
+        "pushplus": [("pushplus", "token")],
+        "xxtui": [("xxtui", "token")],
+        "feishu": [("feishu_url", "webhook_url"), ("feishu_secret", "secret")],
+        "wecom": [("wecom_url", "webhook_url")],
+        "dingtalk": [("dingtalk_url", "webhook_url"), ("dingtalk_secret", "secret")],
+        "bark": [("bark_key", "key")],
+        "serverchan": [("serverchan_key", "sendkey")],
+        "gotify": [("gotify_token", "token")],
+        "ntfy": [("ntfy_token", "token")],
+        "telegram": [("telegram_token", "bot_token")],
+        "discord": [("discord_url", "webhook_url")],
+        "onebot": [("onebot_token", "token")],
     }
     for notifier in (task or {}).get("notifiers") or []:
         if not isinstance(notifier, dict):
             continue
         ctype = notifier.get("type")
         if ctype in secret_map:
-            key_name, field_name = secret_map[ctype]
             cfg = notifier.get("config") or {}
-            masks[key_name] = _mask(cfg.get(field_name))
+            for key_name, field_name in secret_map[ctype]:
+                masks[key_name] = _mask(cfg.get(field_name))
     return masks
 
 
