@@ -114,6 +114,9 @@ def test_create_static_title_auto_generates_token():
     assert row["token"][:4] in page.text and row["token"] not in page.text
     assert f"/hook/bettergi/{row['token'][:4]}" in page.text
     assert f'data-copy-url="{row["id"]}"' in page.text
+    # 会话卡片提供按会话筛选消息与跳转定时任务的入口
+    assert 'href="/admin?source=bettergi"' in page.text
+    assert 'href="/admin/tasks?source=bettergi"' in page.text
 
 
 def test_create_duplicate_or_invalid_title_rejected():
