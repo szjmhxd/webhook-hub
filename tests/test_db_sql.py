@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from datetime import datetime
 
 from app.config import Settings
-from app.db import Store
+from app.db import Store, keyword_like_patterns
 
 
 class CapturingCursor:
@@ -122,8 +122,47 @@ def test_list_messages_with_image_fields_sql_survives_percent_formatting(monkeyp
             assert "JSON_LENGTH" in rendered
 
 
+def test_keyword_like_patterns_match_plain_and_unicode_escaped_json():
+    patterns = keyword_like_patterns("丘丘")
+    assert "%丘丘%" in patterns
+    # JSON 序列化后的 \u4e18 在 SQL LIKE 中要把反斜杠再转义一层，MySQL 才会按字面量匹配
+    assert r"%\\u4e18\\u4e18%" in patterns
+    # 兼容大写十六进制转义
+    assert r"%\\u4E18\\u4E18%" in patterns
+    # 纯 ASCII 不需要额外转义模式
+    assert keyword_like_patterns("daily.reward") == ["%daily.reward%"]
+    # 混合中英文时只转义非 ASCII 部分
+    mixed = keyword_like_patterns("已领取OK")
+    assert "%已领取OK%" in mixed
+    assert r"%\\u5df2\\u9886\\u53d6OK%" in mixed
+    # LIKE 通配符仍会被转义
+    assert r"%100\%\_test%" in keyword_like_patterns("100%_test")
+
+
+def test_list_messages_keyword_filter_includes_escaped_pattern(monkeypatch):
+    store, log = _store_with_capture(monkeypatch)
+    rows, total = store.list_messages(keyword="丘丘")
+    assert total == 1
+    count_sql, count_params = log[0]
+    assert "text_content LIKE %s" in count_sql and count_sql.count("LIKE") == 6
+    assert "%丘丘%" in count_params
+    assert r"%\\u4e18\\u4e18%" in count_params
+    _assert_pymysql_format_ok(count_sql, count_params)
+    for sql, params in log:
+        _assert_pymysql_format_ok(sql, params)
+
+
 def test_list_messages_full_sql_survives_pymysql_percent_formatting(monkeypatch):
     store, log = _store_with_capture(monkeypatch)
     store.list_messages_full(source="bettergi", keyword="a%b", limit=10)
     for sql, params in log:
         _assert_pymysql_format_ok(sql, params)
+
+
+def test_list_messages_full_keyword_filter_includes_escaped_pattern(monkeypatch):
+    store, log = _store_with_capture(monkeypatch)
+    store.list_messages_full(keyword="丘丘", limit=10)
+    sql, params = log[0]
+    assert "LIKE" in sql and sql.count("LIKE") == 6
+    assert "%丘丘%" in params and r"%\\u4e18\\u4e18%" in params
+    _assert_pymysql_format_ok(sql, params)

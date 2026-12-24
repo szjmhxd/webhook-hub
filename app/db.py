@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -44,6 +45,39 @@ TITLE_FIELDS = (
     "display_fields",
     "image_fields",
 )
+
+
+def _like_contains(term: str) -> str:
+    """构造 MySQL LIKE 包含匹配模式，并转义 \\、%、_ 通配符。"""
+    escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def keyword_like_patterns(keyword: str) -> list[str]:
+    """关键词检索的 LIKE 模式：同时匹配原文和 JSON 里的 \\uXXXX 转义形式。
+
+    BetterGI 等 .NET 来源的 JSON 会把中文序列化成 \\u4e18 这类转义，
+    数据库里存的是原始 body，直接搜中文匹配不到，因此额外生成转义后的模式。
+    """
+    patterns: list[str] = []
+
+    def add(term: str) -> None:
+        pattern = _like_contains(term)
+        if pattern not in patterns:
+            patterns.append(pattern)
+
+    add(keyword)
+    try:
+        escaped = json.dumps(keyword, ensure_ascii=True)[1:-1]
+    except (TypeError, ValueError):
+        return patterns
+    if escaped != keyword:
+        add(escaped)
+        # 兼容大写十六进制的 \\uXXXX 转义（如 \\u4E18）
+        upper = re.sub(r"\\u([0-9a-f]{4})", lambda m: "\\u" + m.group(1).upper(), escaped)
+        if upper != escaped:
+            add(upper)
+    return patterns
 
 
 def compute_cleanup_plan(
@@ -645,9 +679,12 @@ class Store:
             where.append("received_at <= %s")
             params.append(until)
         if keyword:
-            kw = keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            where.append("(text_content LIKE %s OR body LIKE %s)")
-            params.extend([f"%{kw}%", f"%{kw}%"])
+            patterns = keyword_like_patterns(keyword)
+            conds: list[str] = []
+            for pattern in patterns:
+                conds.append("text_content LIKE %s OR body LIKE %s")
+                params.extend([pattern, pattern])
+            where.append("(" + " OR ".join(conds) + ")")
         clause = ("WHERE " + " AND ".join(where)) if where else ""
         offset = max(page - 1, 0) * per_page
 
@@ -793,9 +830,12 @@ class Store:
             where.append("received_at <= %s")
             params.append(until)
         if keyword:
-            kw = keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            where.append("(text_content LIKE %s OR body LIKE %s)")
-            params.extend([f"%{kw}%", f"%{kw}%"])
+            patterns = keyword_like_patterns(keyword)
+            conds = []
+            for pattern in patterns:
+                conds.append("text_content LIKE %s OR body LIKE %s")
+                params.extend([pattern, pattern])
+            where.append("(" + " OR ".join(conds) + ")")
         clause = ("WHERE " + " AND ".join(where)) if where else ""
         with self._conn() as conn:
             with conn.cursor() as cur:
