@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+import time
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
-from app.security import compute_dynamic_token
+from app.security import compute_dynamic_token, compute_request_signature
 from app.timeutil import TZ, now_tz
 
 
@@ -115,6 +116,62 @@ def test_off_mode_allows_without_token(client_factory):
     client, store = client_factory({"bettergi": row})
     assert client.post("/hook/bettergi", content=b"hello").status_code == 200
     assert store.messages[0]["text_content"] == "hello"
+
+
+def test_optional_hmac_signature_and_replay_protection(client_factory):
+    secret = "k" * 32
+    row = static_title(signature_secret=secret, signature_window_seconds=300)
+    client, store = client_factory({"bettergi": row})
+    body = b'{"msg":"signed"}'
+    ts = str(int(time.time()))
+    sig = compute_request_signature(secret, ts, body)
+    headers = {
+        "Content-Type": "application/json",
+        "X-Webhook-Timestamp": ts,
+        "X-Webhook-Signature": "sha256=" + sig,
+    }
+    ok = client.post(f"/hook/bettergi/{'a' * 43}", content=body, headers=headers)
+    assert ok.status_code == 200
+    assert len(store.messages) == 1
+    # 同一签名在窗口内重复提交 → 409 防重放
+    replay = client.post(f"/hook/bettergi/{'a' * 43}", content=body, headers=headers)
+    assert replay.status_code == 409
+    assert replay.json()["error"] == "replayed request"
+    # 缺少签名头 → 401
+    missing = client.post(f"/hook/bettergi/{'a' * 43}", content=body)
+    assert missing.status_code == 401
+    # 时间戳过期 → 401
+    old_ts = str(int(time.time()) - 1000)
+    old_sig = compute_request_signature(secret, old_ts, body)
+    old = client.post(
+        f"/hook/bettergi/{'a' * 43}",
+        content=body,
+        headers={
+            "Content-Type": "application/json",
+            "X-Webhook-Timestamp": old_ts,
+            "X-Webhook-Signature": old_sig,
+        },
+    )
+    assert old.status_code == 401
+    # 请求体被篡改 → 401
+    tampered = client.post(
+        f"/hook/bettergi/{'a' * 43}",
+        content=b'{"msg":"tampered"}',
+        headers={
+            "Content-Type": "application/json",
+            "X-Webhook-Timestamp": ts,
+            "X-Webhook-Signature": sig,
+        },
+    )
+    assert tampered.status_code == 401
+    assert len(store.messages) == 1
+
+
+def test_static_title_without_signature_secret_still_works(client_factory):
+    client, store = client_factory({"bettergi": static_title()})
+    resp = client.post(f"/hook/bettergi/{'a' * 43}", content=b"plain body")
+    assert resp.status_code == 200
+    assert len(store.messages) == 1
 
 
 def test_dynamic_token_valid_and_expired(client_factory):

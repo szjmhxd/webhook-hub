@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import re
 import secrets
+import threading
 from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -218,3 +219,67 @@ def verify_token(row: dict[str, Any], provided: str | None, when: datetime | Non
                 return True
         return False
     return False
+
+
+# ---------- 可选：入站请求 HMAC 签名与防重放 ----------
+SIGNATURE_HEADER = "x-webhook-signature"
+TIMESTAMP_HEADER = "x-webhook-timestamp"
+
+
+class ReplayCache:
+    """请求签名防重放缓存（进程内，按 TTL 自动过期）。"""
+
+    def __init__(self) -> None:
+        self._items: dict[str, float] = {}
+        self._lock = threading.Lock()
+
+    def check_and_add(self, key: str, now: float, ttl: int) -> bool:
+        """首次出现返回 True；TTL 内重复出现返回 False。"""
+        with self._lock:
+            expired = [k for k, exp in self._items.items() if exp <= now]
+            for k in expired:
+                self._items.pop(k, None)
+            if self._items.get(key, 0) > now:
+                return False
+            self._items[key] = now + max(1, int(ttl))
+            return True
+
+
+def compute_request_signature(secret: str, timestamp: str, body_bytes: bytes) -> str:
+    """计算签名：hex(HMAC-SHA256(secret, f"{timestamp}." + body_bytes))。"""
+    message = timestamp.encode("utf-8") + b"." + (body_bytes or b"")
+    return hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
+
+
+def verify_webhook_signature(
+    secret: str,
+    window_seconds: int,
+    timestamp_header: str | None,
+    signature_header: str | None,
+    body_bytes: bytes,
+    *,
+    now: float,
+    replay_cache: ReplayCache | None = None,
+    replay_key: str = "",
+) -> tuple[bool, str, int]:
+    """校验入站签名。返回 (是否通过, 错误信息, HTTP 状态码)。"""
+    if not timestamp_header or not signature_header:
+        return False, "missing signature headers", 401
+    timestamp = str(timestamp_header).strip()
+    try:
+        ts_value = int(timestamp)
+    except (TypeError, ValueError):
+        return False, "invalid timestamp", 401
+    if abs(now - ts_value) > max(1, int(window_seconds)):
+        return False, "expired timestamp", 401
+    provided = str(signature_header).strip().lower()
+    if provided.startswith("sha256="):
+        provided = provided[len("sha256=") :]
+    expected = compute_request_signature(secret, timestamp, body_bytes)
+    if not hmac.compare_digest(provided, expected):
+        return False, "invalid signature", 401
+    if replay_cache is not None:
+        cache_key = f"{replay_key}:{timestamp}:{expected}"
+        if not replay_cache.check_and_add(cache_key, now, max(1, int(window_seconds))):
+            return False, "replayed request", 409
+    return True, "", 200

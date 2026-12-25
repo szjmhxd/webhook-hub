@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from . import __version__
 from .config import Settings
 from .db import Store
+from .security import ReplayCache
 from .web_auth import LoginRateLimiter
 
 log = logging.getLogger("webhook_hub")
@@ -98,6 +99,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     app.state.settings = settings
     app.state.store = db
     app.state.login_limiter = LoginRateLimiter(settings.login_max_attempts, settings.login_lock_seconds)
+    app.state.replay_cache = ReplayCache()
 
     # 路由
     from .routes.admin import router as admin_router

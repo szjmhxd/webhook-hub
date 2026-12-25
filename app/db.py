@@ -44,6 +44,8 @@ TITLE_FIELDS = (
     "read_dynamic_rule",
     "display_fields",
     "image_fields",
+    "signature_secret",
+    "signature_window_seconds",
 )
 
 
@@ -141,6 +143,12 @@ def _normalize_title(row: dict[str, Any] | None) -> dict[str, Any] | None:
         item["image_fields"] = []
     item["read_token_mode"] = item.get("read_token_mode") or "global"
     item["read_token"] = item.get("read_token") or None
+    item["signature_secret"] = item.get("signature_secret") or None
+    item["signature_enabled"] = bool(item.get("signature_secret"))
+    try:
+        item["signature_window_seconds"] = int(item.get("signature_window_seconds") or 300)
+    except (TypeError, ValueError):
+        item["signature_window_seconds"] = 300
     retention = item.get("retention_days")
     item["retention_days"] = int(retention) if retention is not None else None
     return item
@@ -293,6 +301,15 @@ class Store:
                         "COMMENT '消息内嵌图片字段路径数组，如 [\"screenshot\",\"extra.pic\"]；留空自动扫描' "
                         "AFTER display_fields"
                     )
+                # 旧库升级：补入站请求签名配置列（默认关闭，兼容无法自定义请求头的发送端）
+                cur.execute("SHOW COLUMNS FROM titles LIKE 'signature_secret'")
+                if not cur.fetchone():
+                    cur.execute(
+                        "ALTER TABLE titles ADD COLUMN signature_secret VARCHAR(255) NULL "
+                        "COMMENT '可选：入站请求 HMAC 签名密钥，NULL=不启用' AFTER image_fields, "
+                        "ADD COLUMN signature_window_seconds INT NOT NULL DEFAULT 300 "
+                        "COMMENT '签名时间戳允许偏差秒数（30~3600）' AFTER signature_secret"
+                    )
                 # 旧库升级：定时任务通知渠道从全局表迁移为每条任务自带 notifiers
                 cur.execute("SHOW COLUMNS FROM session_tasks LIKE 'notifiers'")
                 if not cur.fetchone():
@@ -385,8 +402,8 @@ class Store:
                       (title, display_name, enabled, token_mode, token,
                        token_in_path, token_in_header, ip_policy, ip_list, dynamic_rule,
                        retention_days, read_token_mode, read_token, read_dynamic_rule, display_fields,
-                       image_fields, created_at, updated_at)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                       image_fields, signature_secret, signature_window_seconds, created_at, updated_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     (
                         data["title"],
@@ -405,6 +422,8 @@ class Store:
                         read_rule_json,
                         fields_json,
                         image_fields_json,
+                        data.get("signature_secret") or None,
+                        int(data.get("signature_window_seconds") or 300),
                         now,
                         now,
                     ),
@@ -434,7 +453,8 @@ class Store:
                       token_in_path = %s, token_in_header = %s, ip_policy = %s, ip_list = %s,
                       dynamic_rule = %s, retention_days = %s,
                       read_token_mode = %s, read_token = %s, read_dynamic_rule = %s,
-                      display_fields = %s, image_fields = %s, updated_at = %s
+                      display_fields = %s, image_fields = %s,
+                      signature_secret = %s, signature_window_seconds = %s, updated_at = %s
                     WHERE id = %s
                     """,
                     (
@@ -454,6 +474,8 @@ class Store:
                         read_rule_json,
                         fields_json,
                         image_fields_json,
+                        data.get("signature_secret") or None,
+                        int(data.get("signature_window_seconds") or 300),
                         now,
                         title_id,
                     ),

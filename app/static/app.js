@@ -97,6 +97,16 @@
   });
   syncTokenSections();
 
+  /* 请求签名校验开关：仅启用时显示密钥与时间戳窗口 */
+  function syncSignatureSection() {
+    var box = document.getElementById("signature-section");
+    var toggle = document.getElementById("f-signature-enabled");
+    if (box && toggle) box.classList.toggle("hidden", !toggle.checked);
+  }
+  var signatureToggle = document.getElementById("f-signature-enabled");
+  if (signatureToggle) signatureToggle.addEventListener("change", syncSignatureSection);
+  syncSignatureSection();
+
   /* IP 策略切换显示名单文本域 */
   function syncIpSection() {
     var checked = document.querySelector('input[name="ip_policy"]:checked');

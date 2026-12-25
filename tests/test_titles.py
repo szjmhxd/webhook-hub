@@ -424,3 +424,82 @@ def test_title_display_fields_settings():
     assert too_many.status_code == 400
     assert "最多填写 12 个" in too_many.text
     assert len(store.titles) == 3
+
+
+def test_title_optional_signature_settings():
+    client, store = make_client()
+    login(client)
+
+    # 默认不启用签名，兼容 BetterGI 这类只能填静态 URL 的发送端
+    resp = create_static_title(client, title="plain")
+    assert resp.status_code == 303
+    assert store.titles[0]["signature_secret"] is None
+    assert store.titles[0]["signature_window_seconds"] == 300
+
+    # 启用但未填密钥 → 400
+    bad = create_static_title(client, title="bad-sig", signature_enabled="1", signature_secret="")
+    assert bad.status_code == 400
+    assert "启用请求签名校验时" in bad.text
+
+    # 密钥过短 → 400
+    short = create_static_title(client, title="short-sig", signature_enabled="1", signature_secret="short")
+    assert short.status_code == 400
+    assert "16~128 位" in short.text
+
+    # 正常创建
+    secret = "k" * 32
+    ok = create_static_title(
+        client,
+        title="signed",
+        signature_enabled="1",
+        signature_secret=secret,
+        signature_window_seconds="600",
+    )
+    assert ok.status_code == 303
+    row = store.titles[-1]
+    assert row["signature_secret"] == secret
+    assert row["signature_window_seconds"] == 600
+    edit = client.get(f"/admin/titles/{row['id']}/edit")
+    assert "启用请求签名校验" in edit.text
+    assert secret not in edit.text  # 页面不明文展示密钥
+    assert "kkkk••••••••kkkk" in edit.text
+
+    # 编辑时留空密钥保持原值
+    kept = client.post(
+        f"/admin/titles/{row['id']}/edit",
+        data={
+            "csrf_token": csrf_from(edit.text),
+            "title": "signed",
+            "display_name": "",
+            "enabled": "1",
+            "token_mode": "static",
+            "token": "",
+            "token_in_path": "1",
+            "ip_policy": "none",
+            "signature_enabled": "1",
+            "signature_secret": "",
+            "signature_window_seconds": "300",
+        },
+        follow_redirects=False,
+    )
+    assert kept.status_code == 303
+    assert store.titles[-1]["signature_secret"] == secret
+    assert store.titles[-1]["signature_window_seconds"] == 300
+
+    # 关闭开关会清除密钥
+    disabled = client.post(
+        f"/admin/titles/{row['id']}/edit",
+        data={
+            "csrf_token": csrf_from(edit.text),
+            "title": "signed",
+            "display_name": "",
+            "enabled": "1",
+            "token_mode": "static",
+            "token": "",
+            "token_in_path": "1",
+            "ip_policy": "none",
+        },
+        follow_redirects=False,
+    )
+    assert disabled.status_code == 303
+    assert store.titles[-1]["signature_secret"] is None

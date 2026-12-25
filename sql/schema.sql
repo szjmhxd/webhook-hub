@@ -37,6 +37,8 @@ CREATE TABLE IF NOT EXISTS titles (
   read_dynamic_rule JSON NULL COMMENT '动态查询 API Token 规则（结构同 dynamic_rule）',
   display_fields  JSON NULL COMMENT '消息列表页突出展示的关键字段路径数组，如 ["event","result"]',
   image_fields    JSON NULL COMMENT '消息内嵌图片字段路径数组，如 ["screenshot","extra.pic"]；留空自动扫描',
+  signature_secret VARCHAR(255) NULL COMMENT '可选：入站请求 HMAC 签名密钥，NULL=不启用（兼容只能填静态 URL 的发送端）',
+  signature_window_seconds INT NOT NULL DEFAULT 300 COMMENT '签名时间戳允许偏差秒数（30~3600）',
   created_at      DATETIME NOT NULL,
   updated_at      DATETIME NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

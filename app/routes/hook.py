@@ -2,13 +2,20 @@
 from __future__ import annotations
 
 import logging
+import time
 from urllib.parse import parse_qsl
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from ..ip_policy import is_allowed, resolve_client_ip
-from ..security import extract_provided_token, verify_token
+from ..security import (
+    SIGNATURE_HEADER,
+    TIMESTAMP_HEADER,
+    extract_provided_token,
+    verify_token,
+    verify_webhook_signature,
+)
 from ..timeutil import now_naive
 
 log = logging.getLogger("webhook_hub.hook")
@@ -97,6 +104,27 @@ async def receive_hook(request: Request, title: str, token: str | None = None):
     content_type = request.headers.get("content-type")
     body_text = body_bytes.decode("utf-8", errors="replace")
     text_content = extract_text_content(content_type, body_bytes)
+
+    # 4.5 可选：入站 HMAC 签名 + 时间戳窗口 + 防重放（仅在会话配置了签名密钥时启用）
+    signature_secret = row.get("signature_secret")
+    if signature_secret:
+        try:
+            window_seconds = int(row.get("signature_window_seconds") or 300)
+        except (TypeError, ValueError):
+            window_seconds = 300
+        ok, err, status_code = verify_webhook_signature(
+            signature_secret,
+            window_seconds,
+            request.headers.get(TIMESTAMP_HEADER),
+            request.headers.get(SIGNATURE_HEADER),
+            body_bytes,
+            now=time.time(),
+            replay_cache=getattr(request.app.state, "replay_cache", None),
+            replay_key=row["title"],
+        )
+        if not ok:
+            log.warning("拒绝请求：标题 %s 签名校验失败（%s）", title, err)
+            return _json(status_code, {"ok": False, "error": err})
 
     # 5. 写库（失败返回 5xx，不静默丢数据）
     try:

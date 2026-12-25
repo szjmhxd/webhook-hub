@@ -654,6 +654,11 @@ def _form_values(row: dict | None, defaults: dict | None = None) -> dict:
         "read_window": str(dv.get("read_window", read_rule["window"])),
         "display_fields": dv.get("display_fields", format_display_fields(row.get("display_fields") or [])),
         "image_fields": dv.get("image_fields", format_image_fields(row.get("image_fields") or [])),
+        "signature_enabled": dv.get("signature_enabled", bool(row.get("signature_secret"))),
+        "signature_secret": dv.get("signature_secret", ""),
+        "signature_window_seconds": str(
+            dv.get("signature_window_seconds", row.get("signature_window_seconds") or 300)
+        ),
     }
     return values
 
@@ -716,6 +721,9 @@ def _render_title_form(
         "algorithm_options": ALGORITHM_OPTIONS,
         "token_length_options": TOKEN_LENGTH_OPTIONS,
         "masked_current_token": mask_token(row.get("token")) if row and row.get("token") else "",
+        "masked_signature_secret": mask_token(row.get("signature_secret"))
+        if row and row.get("signature_secret")
+        else "",
     }
     return templates.TemplateResponse(request, "title_form.html", context, status_code=status_code)
 
@@ -746,6 +754,28 @@ def _parse_and_validate_title(
     image_fields, image_field_error = validate_image_fields(image_fields_raw)
     if image_field_error:
         errors.append(image_field_error)
+    signature_enabled = form.get("signature_enabled") in ("1", "on", "true")
+    signature_secret_input = str(form.get("signature_secret") or "").strip()
+    signature_window_raw = str(form.get("signature_window_seconds") or "300").strip()
+    signature_secret: str | None = None
+    signature_window_seconds = 300
+    if signature_enabled:
+        if signature_secret_input:
+            if len(signature_secret_input) < 16 or len(signature_secret_input) > 128:
+                errors.append("签名密钥需为 16~128 位随机字符串。")
+            else:
+                signature_secret = signature_secret_input
+        elif existing and existing.get("signature_secret"):
+            signature_secret = existing.get("signature_secret")  # 留空表示不修改
+        else:
+            errors.append("启用请求签名校验时，请填写至少 16 位签名密钥。")
+        try:
+            signature_window_seconds = int(signature_window_raw)
+        except ValueError:
+            signature_window_seconds = -1
+        if signature_window_seconds < 30 or signature_window_seconds > 3600:
+            errors.append("签名时间戳窗口需为 30~3600 秒的整数。")
+            signature_window_seconds = 300
 
     if not TITLE_RE.match(title):
         errors.append("会话标识只能包含字母、数字、- 和 _，长度 1~64。")
@@ -848,6 +878,8 @@ def _parse_and_validate_title(
         "read_dynamic_rule": read_rule if read_token_mode == "dynamic" else None,
         "display_fields": display_fields,
         "image_fields": image_fields,
+        "signature_secret": signature_secret,
+        "signature_window_seconds": signature_window_seconds,
     }
     return data, errors
 
@@ -1081,4 +1113,7 @@ def _submitted_values(form) -> dict:
         "retention_days": str(form.get("retention_days") or ""),
         "display_fields": str(form.get("display_fields") or "").strip(),
         "image_fields": str(form.get("image_fields") or "").strip(),
+        "signature_enabled": form.get("signature_enabled") in ("1", "on", "true"),
+        "signature_secret": str(form.get("signature_secret") or "").strip(),
+        "signature_window_seconds": str(form.get("signature_window_seconds") or "300").strip(),
     }

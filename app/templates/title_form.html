@@ -151,6 +151,40 @@
     <span class="field-hint">容错窗口：同时接受前后 N 个周期的 Token（默认 1，即前后各 1 天）；填 0 表示只接受当前周期。</span>
   </section>
 
+  <p class="list-section-header">请求签名（可选）</p>
+  <section class="card" id="signature-card">
+    <div class="switch-row">
+      <div>
+        <div class="field-label" id="lbl-signature-enabled">启用请求签名校验</div>
+        <div class="field-hint">开启后发送端必须携带 X-Webhook-Timestamp 与 X-Webhook-Signature；关闭时完全沿用上面的 Token 校验方式，兼容 BetterGI 等只能填写 URL 的发送端。</div>
+      </div>
+      <input class="switch" type="checkbox" id="f-signature-enabled" name="signature_enabled" value="1"
+             aria-labelledby="lbl-signature-enabled" {% if values.signature_enabled %}checked{% endif %}>
+    </div>
+    <div id="signature-section">
+      <div class="field-group mt-4">
+        <label class="field-label" for="f-signature-secret">签名密钥</label>
+        <input class="field field--mono" id="f-signature-secret" name="signature_secret" type="password"
+               autocomplete="new-password" spellcheck="false" value="{{ values.signature_secret }}"
+               placeholder="{% if masked_signature_secret %}当前：{{ masked_signature_secret }}（留空不修改）{% else %}至少 16 位随机字符串{% endif %}">
+        <span class="field-hint">
+          {% if masked_signature_secret %}留空表示保持当前签名密钥不变；输入新值即可轮换。
+          {% else %}与发送端共享的密钥，至少 16 位；不会在列表页明文展示。{% endif %}
+        </span>
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="f-signature-window">时间戳窗口（秒）</label>
+        <input class="field" id="f-signature-window" name="signature_window_seconds" type="number" min="30" max="3600" step="1"
+               value="{{ values.signature_window_seconds }}">
+        <span class="field-hint">发送端时间戳与服务器时间相差超过该窗口即拒绝（默认 300 秒）；同一签名在窗口内重复出现会被判为重放并拒绝。</span>
+      </div>
+      <p class="t-footnote t-secondary mb-0">
+        签名算法：<span class="mono">X-Webhook-Signature: sha256=hex(HMAC-SHA256(secret, "{timestamp}.{原始请求体}"))</span>，
+        时间戳为秒级 Unix 时间。原始请求体需保持发送时的字节不变。
+      </p>
+    </div>
+  </section>
+
   <p class="list-section-header">IP 黑白名单</p>
   <section class="card">
     <div class="field-group">
