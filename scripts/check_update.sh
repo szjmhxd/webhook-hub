@@ -8,7 +8,7 @@
 #   ./scripts/check_update.sh
 # 可配置环境变量：
 #   IMAGE=ghcr.io/szjmhxd/webhook-hub:latest
-#   WATCHTOWER_CONTAINER=webhook-hub-watchtower
+#   WATCHTOWER_CONTAINER=<可选，留空自动识别容器名里含 watchtower 或镜像为 watchtower 的容器>
 #   APP_CONTAINER=webhook-hub
 #   HEALTH_URL=http://127.0.0.1:8787/api/health
 #   EXPECTED_VERSION=<可选，期望的短 commit，如 git rev-parse --short HEAD>
@@ -17,7 +17,7 @@
 set -u
 
 IMAGE="${IMAGE:-ghcr.io/szjmhxd/webhook-hub:latest}"
-WATCHTOWER_CONTAINER="${WATCHTOWER_CONTAINER:-webhook-hub-watchtower}"
+WATCHTOWER_CONTAINER="${WATCHTOWER_CONTAINER:-}"
 APP_CONTAINER="${APP_CONTAINER:-webhook-hub}"
 HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:8787/api/health}"
 EXPECTED_VERSION="${EXPECTED_VERSION:-}"
@@ -100,11 +100,17 @@ fi
 
 echo
 echo "=== 3. watchtower 最近日志（过滤关键行）==="
-if docker ps -a --format '{{.Names}}' | grep -qx "$WATCHTOWER_CONTAINER"; then
+# 自动识别 watchtower 容器：不写死容器名，兼容 compose 默认命名（项目名-watchtower-1）或自定义名称
+if [ -z "$WATCHTOWER_CONTAINER" ]; then
+  WATCHTOWER_CONTAINER="$(docker ps -a --format '{{.Names}}\t{{.Image}}\t{{.Label "com.docker.compose.service"}}' 2>/dev/null \
+    | awk -F'\t' 'tolower($1) ~ /watchtower/ || tolower($2) ~ /watchtower/ || (tolower($3) == "watchtower" && $1 != "") {print $1; exit}')"
+fi
+if [ -n "$WATCHTOWER_CONTAINER" ] && docker ps -a --format '{{.Names}}' | grep -qx "$WATCHTOWER_CONTAINER"; then
+  echo "watchtower 容器：${WATCHTOWER_CONTAINER}"
   WT_LOGS="$(docker logs "$WATCHTOWER_CONTAINER" --tail=200 2>&1 || true)"
   echo "$WT_LOGS" | grep -Ei 'no new images|found new image|pulling|stopping|creating|updating|error|failed|timeout|dial|no such host|connection refused|401|403|denied|unauthorized|tls' | tail -20 || echo "（最近 200 行没有匹配到更新/错误关键字）"
 else
-  echo "未找到 watchtower 容器 ${WATCHTOWER_CONTAINER}"
+  echo "未找到 watchtower 容器；如确认使用其它名称，可用 WATCHTOWER_CONTAINER=<容器名> 重新运行"
 fi
 
 echo
@@ -116,12 +122,29 @@ elif [ -z "$REMOTE_DIGEST" ]; then
 elif [ -z "$LOCAL_DIGEST" ] || [ "$LOCAL_DIGEST" = "<none>" ]; then
   echo "本地没有 ${IMAGE} 镜像记录，请先 docker pull ${IMAGE} 再观察。"
 elif [ "$LOCAL_DIGEST" = "$REMOTE_DIGEST" ]; then
-  echo "B. GitHub/GHCR 可达，远端 latest 与本地镜像 digest 完全一致：GitHub 上没有新镜像（检查 Actions 是否已完成且推的是 latest）。"
+  if [ -n "$EXPECTED_VERSION" ] && [ -n "${HEALTH_JSON:-}" ]; then
+    case "$HEALTH_JSON" in
+      *"\"version\":\"${EXPECTED_VERSION}\""*)
+        echo "已是最新：运行中的服务已是期望版本 ${EXPECTED_VERSION}，且远端 latest 与本地镜像 digest 完全一致（GitHub 上没有更新的镜像）。"
+        ;;
+      *)
+        echo "B. GitHub/GHCR 可达，远端 latest 与本地镜像 digest 一致：GitHub 上没有更新镜像（检查 Actions 是否已完成且推的是 latest）。"
+        ;;
+    esac
+  else
+    echo "B. GitHub/GHCR 可达，远端 latest 与本地镜像 digest 完全一致：本地已是最新，GitHub 上没有更新的镜像。"
+  fi
 else
+  APP_DIR="$(docker inspect "$APP_CONTAINER" --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' 2>/dev/null || true)"
+  COMPOSE_FILE="${APP_DIR:-/vol1/1000/docker/webhook-hub}/docker-compose.yml"
   echo "C. 远端 digest 与本地不一致：远端有新镜像但本地未更新。"
   echo "   请检查 watchtower 日志中的错误；可先手动更新："
-  echo "   docker pull ${IMAGE} && docker compose -f /vol1/1000/docker/webhook/docker-compose.yml up -d webhook-hub"
-  echo "   或手动触发 watchtower：docker exec ${WATCHTOWER_CONTAINER} /watchtower --run-once"
+  echo "   docker pull ${IMAGE} && docker compose -f ${COMPOSE_FILE} up -d webhook-hub"
+  if [ -n "$WATCHTOWER_CONTAINER" ]; then
+    echo "   或手动触发 watchtower：docker exec ${WATCHTOWER_CONTAINER} /watchtower --run-once"
+  else
+    echo "   （未找到 watchtower 容器，请检查 docker-compose.yml 是否启用 watchtower）"
+  fi
 fi
 echo
 echo "补充：本地 digest=${LOCAL_DIGEST:-无} 远端 digest=${REMOTE_DIGEST:-未知}"
