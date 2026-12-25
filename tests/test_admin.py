@@ -106,8 +106,14 @@ class FakeAdminStore:
         return before - len(self.messages)
 
 
-def make_client(titles=None, messages=None, retention_days=30):
-    settings = Settings(admin_password=PASSWORD, admin_username="admin", session_secret=SECRET, retention_days=retention_days)
+def make_client(titles=None, messages=None, retention_days=30, **extra_settings):
+    settings = Settings(
+        admin_password=PASSWORD,
+        admin_username="admin",
+        session_secret=SECRET,
+        retention_days=retention_days,
+        **extra_settings,
+    )
     store = FakeAdminStore(titles=titles, messages=messages)
     app = create_app(settings, store)
     return TestClient(app), store
@@ -157,6 +163,46 @@ def test_login_wrong_password():
     resp = client.post("/admin/login", data={"username": "admin", "password": "wrong"})
     assert resp.status_code == 401
     assert "账号或密码不正确" in resp.text
+
+
+def test_login_rate_limit_locks_after_failures():
+    client, _ = make_client(login_max_attempts=3, login_lock_seconds=120)
+    for _ in range(3):
+        resp = client.post("/admin/login", data={"username": "admin", "password": "wrong"})
+        assert resp.status_code == 401
+    blocked = client.post("/admin/login", data={"username": "admin", "password": PASSWORD})
+    assert blocked.status_code == 429
+    assert "登录失败次数过多" in blocked.text
+    assert int(blocked.headers["Retry-After"]) > 0
+
+
+def test_login_rate_limiter_window_expires_and_resets():
+    from app.web_auth import LoginRateLimiter
+
+    now = [1000.0]
+    limiter = LoginRateLimiter(2, 60, clock=lambda: now[0])
+    assert limiter.retry_after("1.2.3.4") == 0
+    limiter.record_failure("1.2.3.4")
+    limiter.record_failure("1.2.3.4")
+    assert limiter.retry_after("1.2.3.4") == 60
+    now[0] += 30
+    assert 25 <= limiter.retry_after("1.2.3.4") <= 30
+    now[0] += 31
+    assert limiter.retry_after("1.2.3.4") == 0
+    limiter.record_failure("1.2.3.4")
+    limiter.reset("1.2.3.4")
+    assert limiter.retry_after("1.2.3.4") == 0
+
+
+def test_login_cookie_secure_flag():
+    client, _ = make_client(cookie_secure=True)
+    resp = client.post(
+        "/admin/login",
+        data={"username": "admin", "password": PASSWORD},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    assert "secure" in resp.headers["set-cookie"].lower()
 
 
 def test_login_and_list_filter_detail_delete():

@@ -48,6 +48,9 @@ class Settings:
     admin_password: str = ""
     session_secret: str = ""
     session_max_age: int = 43200  # 12 小时
+    login_max_attempts: int = 5  # 连续失败多少次后临时锁定
+    login_lock_seconds: int = 300  # 锁定时长（秒）
+    cookie_secure: bool = False  # HTTPS 部署时设为 true，Cookie 只走 HTTPS
 
     # 只读查询 API
     read_api_token: str = ""
@@ -79,6 +82,9 @@ class Settings:
             admin_password=os.environ.get("ADMIN_PASSWORD") or "",
             session_secret=os.environ.get("SESSION_SECRET") or "",
             session_max_age=_env_int("SESSION_MAX_AGE", 43200, minimum=300, maximum=2592000),
+            login_max_attempts=_env_int("LOGIN_MAX_ATTEMPTS", 5, minimum=1, maximum=50),
+            login_lock_seconds=_env_int("LOGIN_LOCK_SECONDS", 300, minimum=10, maximum=86400),
+            cookie_secure=_env_bool("COOKIE_SECURE", False),
             read_api_token=(os.environ.get("READ_API_TOKEN") or "").strip(),
             max_body_bytes=max_body_mb * 1024 * 1024,
             trust_proxy_headers=_env_bool("TRUST_PROXY_HEADERS", True),

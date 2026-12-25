@@ -183,7 +183,27 @@ async def login_submit(
     next: str = Form("/admin"),
 ):
     settings = request.app.state.settings
+    # 限流 key 使用直连对端 IP（不信任可伪造的 X-Forwarded-For），避免伪造请求头绕过登录限流
+    limiter = getattr(request.app.state, "login_limiter", None)
+    limiter_key = request.client.host if request.client else "unknown"
+    if limiter is not None:
+        wait = limiter.retry_after(limiter_key)
+        if wait > 0:
+            response = templates.TemplateResponse(
+                request,
+                "login.html",
+                {
+                    "error": f"登录失败次数过多，请 {wait} 秒后再试。",
+                    "next": _safe_next(next),
+                    "username": username,
+                },
+                status_code=429,
+            )
+            response.headers["Retry-After"] = str(wait)
+            return response
     if not verify_credentials(username, password, settings.admin_username, settings.admin_password):
+        if limiter is not None:
+            limiter.record_failure(limiter_key)
         log.warning("管理后台登录失败：username=%s ip=%s", username, _client_ip(request))
         return templates.TemplateResponse(
             request,
@@ -191,6 +211,8 @@ async def login_submit(
             {"error": "账号或密码不正确，请重新输入。", "next": _safe_next(next), "username": username},
             status_code=401,
         )
+    if limiter is not None:
+        limiter.reset(limiter_key)
     cookie_value, _ = create_session(username, settings.session_secret)
     log.info("管理后台登录成功：username=%s ip=%s", username, _client_ip(request))
     response = RedirectResponse(url=_safe_next(next), status_code=303)
@@ -201,6 +223,7 @@ async def login_submit(
         httponly=True,
         samesite="lax",
         path="/",
+        secure=bool(settings.cookie_secure),
     )
     return response
 
