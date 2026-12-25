@@ -407,7 +407,7 @@ def test_run_task_uses_task_own_notifiers(monkeypatch):
     store.messages = []
     res2 = run_task(store, settings, store.get_task(task_id), now=now)
     assert res2["status"] == "notified"
-    assert sent == [("email", "[BetterGI] 每日未领检查"), ("pushplus", "[BetterGI] 每日未领检查")]
+    assert sorted(sent) == sorted([("email", "[BetterGI] 每日未领检查"), ("pushplus", "[BetterGI] 每日未领检查")])
     assert store.get_task(task_id)["last_status"] == "notified"
 
     # 没有配置渠道 -> 失败记录
@@ -427,7 +427,12 @@ def test_run_task_partial_failure(monkeypatch):
             {"type": "pushplus", "config": {"token": "t"}},
         ],
     })
-    settings = Settings(admin_password=PASSWORD, admin_username="admin", session_secret=SECRET)
+    settings = Settings(
+        admin_password=PASSWORD,
+        admin_username="admin",
+        session_secret=SECRET,
+        notify_retry_attempts=1,
+    )
 
     def fake_send(settings, channel, notif):
         if channel["type"] == "pushplus":
@@ -438,6 +443,66 @@ def test_run_task_partial_failure(monkeypatch):
     res = run_task(store, settings, store.get_task(task_id), now=datetime(2026, 12, 22, 11, 0))
     assert res["status"] == "partial"
     assert "成功 1/2" in res["message"] and "PushPlus" in res["message"]
+    assert "尝试 1 次" in res["message"]
+
+
+def test_notification_retry_succeeds_after_transient_failure(monkeypatch):
+    store = FakeTaskStore()
+    store.messages = []
+    task_id = store.create_task({
+        "title": "bettergi", "name": "重试测试", "enabled": True, "cron_expr": "0 11 * * *",
+        "scope_type": "all", "condition_logic": "all", "conditions": [],
+        "notify_when": "unmatched", "notifiers": [
+            {"type": "email", "config": {"to": "a@b.com"}},
+        ],
+    })
+    settings = Settings(
+        admin_password=PASSWORD,
+        admin_username="admin",
+        session_secret=SECRET,
+        notify_retry_attempts=3,
+        notify_retry_delay_ms=10,
+    )
+    attempts = []
+    monkeypatch.setattr(task_engine.time, "sleep", lambda s: None)
+
+    def flaky_send(settings, channel, notif):
+        attempts.append(channel["type"])
+        if len(attempts) < 3:
+            raise RuntimeError("temporary network error")
+        return "ok"
+
+    monkeypatch.setattr(task_engine, "send_notification", flaky_send)
+    res = run_task(store, settings, store.get_task(task_id), now=datetime(2026, 12, 22, 11, 0))
+    assert res["status"] == "notified"
+    assert len(attempts) == 3
+
+
+def test_notification_channels_sent_concurrently(monkeypatch):
+    import threading
+
+    store = FakeTaskStore()
+    store.messages = []
+    task_id = store.create_task({
+        "title": "bettergi", "name": "并发测试", "enabled": True, "cron_expr": "0 11 * * *",
+        "scope_type": "all", "condition_logic": "all", "conditions": [],
+        "notify_when": "unmatched", "notifiers": [
+            {"type": "email", "config": {"to": "a@b.com"}},
+            {"type": "pushplus", "config": {"token": "t"}},
+        ],
+    })
+    settings = Settings(admin_password=PASSWORD, admin_username="admin", session_secret=SECRET)
+    barrier = threading.Barrier(2)
+
+    def concurrent_send(settings, channel, notif):
+        # 两个渠道必须同时到达屏障，串行发送会超时失败
+        barrier.wait(timeout=2)
+        return "ok"
+
+    monkeypatch.setattr(task_engine, "send_notification", concurrent_send)
+    res = run_task(store, settings, store.get_task(task_id), now=datetime(2026, 12, 22, 11, 0))
+    assert res["status"] == "notified"
+    assert res["notified"] == 2
 
 
 def test_run_due_tasks_runs_only_due_enabled(monkeypatch):

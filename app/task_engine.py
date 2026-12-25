@@ -14,6 +14,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from email.header import Header
 from email.mime.multipart import MIMEMultipart
@@ -935,6 +936,33 @@ def send_notification(settings, channel: dict[str, Any], notif: dict[str, Any]) 
     raise RuntimeError(f"不支持的通知渠道类型：{ctype}")
 
 
+def send_channel_with_retry(settings, channel: dict[str, Any], notif: dict[str, Any]) -> dict[str, Any]:
+    """单渠道发送：失败按指数退避重试，返回结果、耗时与尝试次数。"""
+    max_attempts = max(1, int(getattr(settings, "notify_retry_attempts", 3) or 3))
+    delay_ms = max(0, int(getattr(settings, "notify_retry_delay_ms", 500) or 0))
+    started = time.monotonic()
+    last_error = ""
+    for attempt in range(1, max_attempts + 1):
+        try:
+            send_notification(settings, channel, notif)
+            return {
+                "ok": True,
+                "error": "",
+                "attempts": attempt,
+                "elapsed_ms": int((time.monotonic() - started) * 1000),
+            }
+        except Exception as exc:  # noqa: BLE001
+            last_error = str(exc)
+            if attempt < max_attempts and delay_ms > 0:
+                time.sleep(min(delay_ms * (2 ** (attempt - 1)) / 1000.0, 5.0))
+    return {
+        "ok": False,
+        "error": last_error,
+        "attempts": max_attempts,
+        "elapsed_ms": int((time.monotonic() - started) * 1000),
+    }
+
+
 def send_test_notification(settings, notifier: dict[str, Any], name: str | None = None) -> str:
     now_text = now_naive().strftime("%Y-%m-%d %H:%M:%S")
     label = name or CHANNEL_TYPES.get(notifier.get("type") or "", notifier.get("type") or "")
@@ -1055,16 +1083,42 @@ def run_task(store, settings, task: dict[str, Any], now: datetime | None = None,
             _record_run(store, task_id, now_dt, "failed", msg, task=task, manual=manual)
             return {"status": "failed", "message": msg, "matched": evaluation["matched"], "notified": 0}
 
+        # 多渠道并行发送：单渠道失败自动重试，按原配置顺序汇总结果
+        if len(channels) == 1:
+            outcomes = [send_channel_with_retry(settings, channels[0], notif)]
+        else:
+            with ThreadPoolExecutor(
+                max_workers=min(8, len(channels)),
+                thread_name_prefix="notify",
+            ) as pool:
+                futures = [pool.submit(send_channel_with_retry, settings, ch, notif) for ch in channels]
+                outcomes = [future.result() for future in futures]
+
         ok_count = 0
         failures: list[str] = []
-        for channel in channels:
+        for channel, outcome in zip(channels, outcomes):
             label = CHANNEL_TYPES.get(channel.get("type") or "", channel.get("type") or "通知渠道")
-            try:
-                send_notification(settings, channel, notif)
+            if outcome["ok"]:
                 ok_count += 1
-            except Exception as exc:  # noqa: BLE001
-                failures.append(f"{label}: {exc}")
-                log.warning("任务 %s 通知渠道 %s 发送失败: %s", task_id, label, exc)
+                log.info(
+                    "任务 %s 通知渠道 %s 发送成功（耗时 %s ms，尝试 %s 次）",
+                    task_id,
+                    label,
+                    outcome["elapsed_ms"],
+                    outcome["attempts"],
+                )
+            else:
+                failures.append(
+                    f"{label}: {outcome['error']}（尝试 {outcome['attempts']} 次，耗时 {outcome['elapsed_ms']} ms）"
+                )
+                log.warning(
+                    "任务 %s 通知渠道 %s 发送失败（耗时 %s ms，尝试 %s 次）: %s",
+                    task_id,
+                    label,
+                    outcome["elapsed_ms"],
+                    outcome["attempts"],
+                    outcome["error"],
+                )
 
         if failures and ok_count == 0:
             status = "failed"

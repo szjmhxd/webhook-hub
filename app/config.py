@@ -66,6 +66,10 @@ class Settings:
     # 定时任务调度
     task_poll_interval_seconds: int = 15
 
+    # 通知发送：并发发送，单渠道失败自动重试
+    notify_retry_attempts: int = 3
+    notify_retry_delay_ms: int = 500
+
     @classmethod
     def from_env(cls) -> "Settings":
         max_body_mb = _env_int("MAX_BODY_MB", 2, minimum=1, maximum=5)
@@ -91,6 +95,8 @@ class Settings:
             retention_days=_env_int("RETENTION_DAYS", 30, minimum=1, maximum=3650),
             cleanup_interval_seconds=_env_int("CLEANUP_INTERVAL_SECONDS", 3600, minimum=60, maximum=86400),
             task_poll_interval_seconds=_env_int("TASK_POLL_INTERVAL_SECONDS", 15, minimum=5, maximum=300),
+            notify_retry_attempts=_env_int("NOTIFY_RETRY_ATTEMPTS", 3, minimum=1, maximum=5),
+            notify_retry_delay_ms=_env_int("NOTIFY_RETRY_DELAY_MS", 500, minimum=0, maximum=5000),
         )
 
     def validate(self) -> None:
