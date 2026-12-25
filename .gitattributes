@@ -1,0 +1,2 @@
+# Shell 脚本在 Linux/NAS 上运行，仓库内必须保持 LF 换行
+*.sh text eol=lf
