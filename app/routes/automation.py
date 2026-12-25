@@ -14,6 +14,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from ..task_engine import (
     CHANNEL_TYPES,
     CONDITION_TYPES,
+    MAIL_GATEWAY_DEFAULT_BASE,
     NOTIFY_WHEN,
     SCOPE_TYPES,
     TASK_STATUS_LABELS,
@@ -85,6 +86,8 @@ NOTIFIER_FORM_FIELDS = (
     "notify_email_to", "notify_email_subject_prefix",
     "notify_email_smtp_host", "notify_email_smtp_port", "notify_email_smtp_user",
     "notify_email_smtp_pass", "notify_email_smtp_from_name",
+    "notify_mg_api_base", "notify_mg_api_key", "notify_mg_to",
+    "notify_mg_subject_prefix", "notify_mg_from",
     "notify_pp_token", "notify_pp_topic", "notify_pp_template",
     "notify_xt_token", "notify_xt_api_base", "notify_xt_channel",
     "notify_feishu_url", "notify_feishu_secret",
@@ -111,6 +114,7 @@ def _task_values(task: dict | None = None, submitted: dict | None = None) -> dic
     wh = notifiers.get("webhook") or {}
     ws = notifiers.get("websocket") or {}
     email = notifiers.get("email") or {}
+    mg = notifiers.get("mail_gateway") or {}
     pp = notifiers.get("pushplus") or {}
     xt = notifiers.get("xxtui") or {}
     feishu = notifiers.get("feishu") or {}
@@ -157,6 +161,11 @@ def _task_values(task: dict | None = None, submitted: dict | None = None) -> dic
         "notify_email_smtp_user": email.get("smtp_user") or "",
         "notify_email_smtp_pass": "",
         "notify_email_smtp_from_name": email.get("smtp_from_name") or "Webhook Hub",
+        "notify_mg_api_base": mg.get("api_base") or MAIL_GATEWAY_DEFAULT_BASE,
+        "notify_mg_api_key": "",
+        "notify_mg_to": mg.get("to") or "",
+        "notify_mg_subject_prefix": mg.get("subject_prefix") or "",
+        "notify_mg_from": mg.get("from") or "",
         "notify_pp_token": "",
         "notify_pp_topic": pp.get("topic") or "",
         "notify_pp_template": pp.get("template") or "txt",
@@ -234,6 +243,7 @@ def _submitted_task_values(form) -> dict:
     result["notify_webhook_content_type"] = result["notify_webhook_content_type"] or "application/json"
     result["notify_email_smtp_port"] = result["notify_email_smtp_port"] or "465"
     result["notify_email_smtp_from_name"] = result["notify_email_smtp_from_name"] or "Webhook Hub"
+    result["notify_mg_api_base"] = result["notify_mg_api_base"] or MAIL_GATEWAY_DEFAULT_BASE
     result["notify_pp_template"] = result["notify_pp_template"] or "txt"
     result["notify_xt_api_base"] = result["notify_xt_api_base"] or XXTUI_DEFAULT_BASE
     result["notify_bark_server"] = result["notify_bark_server"] or "https://api.day.app"
@@ -317,6 +327,31 @@ def _parse_and_validate_notifiers(values: dict, existing: dict | None, errors: l
                     "smtp_user": smtp_user,
                     "smtp_password": smtp_pass,
                     "smtp_from_name": smtp_from_name,
+                },
+            })
+        elif ctype == "mail_gateway":
+            to = values.get("notify_mg_to") or ""
+            api_base = (values.get("notify_mg_api_base") or MAIL_GATEWAY_DEFAULT_BASE).strip().rstrip("/")
+            api_key = values.get("notify_mg_api_key") or str(old.get("api_key") or "")
+            from_addr = (values.get("notify_mg_from") or "").strip()
+            if not to:
+                errors.append("邮件网关通知至少填写一个收件人。")
+            elif "@" not in to:
+                errors.append("邮件网关收件人格式不正确。")
+            if not (api_base.startswith("http://") or api_base.startswith("https://")):
+                errors.append("邮件网关地址需以 http:// 或 https:// 开头（例如 http://host.docker.internal:18765）。")
+            if not api_key:
+                errors.append("邮件网关通知需要填写调用密钥（在邮件网关「接入」页新建，mgw_ 开头）。")
+            if from_addr and "@" not in from_addr:
+                errors.append("发件邮箱格式不正确（留空表示由邮件网关自动均衡）。")
+            notifiers.append({
+                "type": "mail_gateway",
+                "config": {
+                    "api_base": api_base,
+                    "api_key": api_key,
+                    "to": to,
+                    "subject_prefix": values.get("notify_mg_subject_prefix") or "",
+                    "from": from_addr,
                 },
             })
         elif ctype == "pushplus":
@@ -588,7 +623,7 @@ def _parse_and_validate_task(form, existing: dict | None, titles: list[dict]):
 
 def _existing_token_masks(task: dict | None) -> dict[str, str]:
     masks = {
-        "pushplus": "", "xxtui": "", "email": "",
+        "pushplus": "", "xxtui": "", "email": "", "mail_gateway": "",
         "feishu_url": "", "wecom_url": "", "dingtalk_url": "", "discord_url": "",
         "feishu_secret": "", "dingtalk_secret": "",
         "bark_key": "", "serverchan_key": "",
@@ -597,6 +632,7 @@ def _existing_token_masks(task: dict | None) -> dict[str, str]:
     }
     secret_map = {
         "email": [("email", "smtp_password")],
+        "mail_gateway": [("mail_gateway", "api_key")],
         "pushplus": [("pushplus", "token")],
         "xxtui": [("xxtui", "token")],
         "feishu": [("feishu_url", "webhook_url"), ("feishu_secret", "secret")],

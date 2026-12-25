@@ -31,6 +31,7 @@ CHANNEL_TYPES = {
     "webhook": "Webhook",
     "websocket": "WebSocket",
     "email": "邮箱",
+    "mail_gateway": "邮件网关",
     "feishu": "飞书机器人",
     "wecom": "企业微信机器人",
     "dingtalk": "钉钉机器人",
@@ -57,6 +58,8 @@ XXTUI_CHANNELS = {
     "CUSTOM_HTTP": "CUSTOM_HTTP · 自定义接口",
 }
 XXTUI_DEFAULT_BASE = "https://www.xxtui.com"
+# 飞牛「邮件网关」中转站：docker-compose 里已配 host.docker.internal:host-gateway，容器内可直接访问宿主机 18765
+MAIL_GATEWAY_DEFAULT_BASE = "http://host.docker.internal:18765"
 CONDITION_TYPES = {
     "keyword": "内容包含",
     "field_equals": "JSON 字段等于",
@@ -294,6 +297,8 @@ def describe_notifiers(notifiers: list[dict[str, Any]] | None) -> str:
             detail = str(cfg.get("url") or "未配置 URL")
         elif ctype == "email":
             detail = str(cfg.get("to") or "未配置收件人")
+        elif ctype == "mail_gateway":
+            detail = f"收件人 {cfg.get('to') or '未配置'} · 中转 Key {_mask(cfg.get('api_key')) or '未配置'}"
         elif ctype == "pushplus":
             detail = f"群组 {cfg.get('topic') or '无'} · Token {_mask(cfg.get('token'))}"
         elif ctype == "xxtui":
@@ -636,6 +641,55 @@ def send_email(settings, config: dict[str, Any], subject: str, body: str) -> str
     return "ok"
 
 
+def send_mail_gateway(settings, config: dict[str, Any], subject: str, body: str) -> str:
+    """通过飞牛「邮件网关」（mail-gateway）的 HTTP 发信 API 发送，授权码池与均衡由中转站负责。"""
+    recipients = [x.strip() for x in re.split(r"[,;\n]+", str(config.get("to") or "")) if x.strip()]
+    if not recipients:
+        raise RuntimeError("收件人未配置")
+    api_base = str(config.get("api_base") or MAIL_GATEWAY_DEFAULT_BASE).strip().rstrip("/")
+    if not (api_base.startswith("http://") or api_base.startswith("https://")):
+        raise RuntimeError("邮件网关地址需以 http:// 或 https:// 开头")
+    api_key = str(config.get("api_key") or "").strip()
+    if not api_key:
+        raise RuntimeError("邮件网关调用密钥未配置")
+    prefix = str(config.get("subject_prefix") or "").strip()
+    full_subject = f"{prefix}{subject}" if prefix else subject
+    payload: dict[str, Any] = {
+        "to": recipients,
+        "subject": full_subject,
+        "text": body,
+    }
+    from_addr = str(config.get("from") or "").strip()
+    if from_addr:
+        payload["from"] = from_addr
+    req = urllib.request.Request(
+        f"{api_base}/api/v1/send",
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Accept": "application/json", "X-API-Key": api_key},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            status = resp.status
+            text = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+        text = exc.read().decode("utf-8", errors="replace")[:500]
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"邮件网关连接失败：{exc.reason}") from exc
+    try:
+        result = json.loads(text) if text.strip() else {}
+    except json.JSONDecodeError:
+        result = {}
+    if not isinstance(result, dict):
+        result = {}
+    if status >= 400 or result.get("ok") is False:
+        code = result.get("code") or f"http_{status}"
+        message = result.get("error") or result.get("message") or text[:200]
+        raise RuntimeError(f"邮件网关返回失败（{code}）：{message}")
+    return "ok"
+
+
 def send_pushplus(config: dict[str, Any], subject: str, body: str) -> str:
     token = str(config.get("token") or "").strip()
     if not token:
@@ -909,6 +963,8 @@ def send_notification(settings, channel: dict[str, Any], notif: dict[str, Any]) 
         return send_websocket(config, subject, body, payload)
     if ctype == "email":
         return send_email(settings, config, subject, body)
+    if ctype == "mail_gateway":
+        return send_mail_gateway(settings, config, subject, body)
     if ctype == "feishu":
         return send_feishu(config, subject, body)
     if ctype == "wecom":

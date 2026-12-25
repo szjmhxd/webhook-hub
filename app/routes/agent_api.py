@@ -18,6 +18,7 @@ from ..security import generate_static_token
 from ..task_engine import (
     CHANNEL_TYPES,
     CONDITION_TYPES,
+    MAIL_GATEWAY_DEFAULT_BASE,
     NOTIFY_WHEN,
     SCOPE_TYPES,
     TASK_STATUS_LABELS,
@@ -567,6 +568,7 @@ async def agent_rotate_session_token(request: Request, session: str):
 # ---------- 通知渠道字段映射 ----------
 NOTIFIER_SECRET_KEYS: dict[str, list[str]] = {
     "email": ["smtp_password"],
+    "mail_gateway": ["api_key"],
     "pushplus": ["token"],
     "xxtui": ["token"],
     "feishu": ["webhook_url", "secret"],
@@ -602,6 +604,13 @@ NOTIFIER_FIELD_MAP: dict[str, list[tuple[str, str, str]]] = {
         ("smtp_user", "notify_email_smtp_user", "normal"),
         ("smtp_password", "notify_email_smtp_pass", "secret"),
         ("smtp_from_name", "notify_email_smtp_from_name", "normal"),
+    ],
+    "mail_gateway": [
+        ("api_base", "notify_mg_api_base", "normal"),
+        ("api_key", "notify_mg_api_key", "secret"),
+        ("to", "notify_mg_to", "normal"),
+        ("subject_prefix", "notify_mg_subject_prefix", "normal"),
+        ("from", "notify_mg_from", "normal"),
     ],
     "pushplus": [
         ("token", "notify_pp_token", "secret"),
@@ -692,6 +701,7 @@ def _existing_task_values(row: dict | None) -> tuple[dict, dict[str, dict], list
     values["notify_webhook_content_type"] = "application/json"
     values["notify_email_smtp_port"] = "465"
     values["notify_email_smtp_from_name"] = "Webhook Hub"
+    values["notify_mg_api_base"] = MAIL_GATEWAY_DEFAULT_BASE
     values["notify_pp_template"] = "txt"
     values["notify_xt_api_base"] = XXTUI_DEFAULT_BASE
     values["notify_bark_server"] = "https://api.day.app"
@@ -882,6 +892,7 @@ def _task_parse_form(
                 "notify_webhook_content_type": "application/json",
                 "notify_email_smtp_port": "465",
                 "notify_email_smtp_from_name": "Webhook Hub",
+                "notify_mg_api_base": MAIL_GATEWAY_DEFAULT_BASE,
                 "notify_pp_template": "txt",
                 "notify_xt_api_base": XXTUI_DEFAULT_BASE,
                 "notify_bark_server": "https://api.day.app",

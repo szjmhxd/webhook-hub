@@ -292,6 +292,44 @@
     </div>
 
     <div class="check-row">
+      <input type="checkbox" id="nt-mail_gateway" name="notify_types" value="mail_gateway" {% if 'mail_gateway' in values.notify_types %}checked{% endif %}>
+      <label for="nt-mail_gateway"><strong>邮件网关</strong> <span class="t-footnote t-secondary"> · 走飞牛邮件网关（mail-gateway）中转发送，不需要在这里填邮箱授权码</span></label>
+    </div>
+    <div class="notifier-block{% if 'mail_gateway' not in values.notify_types %} hidden{% endif %}" data-notifier-section="mail_gateway">
+      <div class="filter-grid">
+        <div class="field-group">
+          <label class="field-label" for="f-nt-mg-base">邮件网关地址</label>
+          <input class="field field--mono" id="f-nt-mg-base" name="notify_mg_api_base" type="text"
+                 value="{{ values.notify_mg_api_base or 'http://host.docker.internal:18765' }}" placeholder="http://host.docker.internal:18765" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="f-nt-mg-key">调用密钥</label>
+          <input class="field field--mono" id="f-nt-mg-key" name="notify_mg_api_key" type="password" value=""
+                 placeholder="{% if existing_tokens.mail_gateway %}当前：{{ existing_tokens.mail_gateway }}（留空不修改）{% else %}mgw_ 开头的调用密钥{% endif %}"
+                 autocomplete="new-password" spellcheck="false">
+        </div>
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="f-nt-mg-to">收件人</label>
+        <input class="field" id="f-nt-mg-to" name="notify_mg_to" type="text" value="{{ values.notify_mg_to }}"
+               placeholder="收件邮箱，如 name@qq.com，多个用英文逗号分隔" autocomplete="off">
+      </div>
+      <div class="filter-grid">
+        <div class="field-group">
+          <label class="field-label" for="f-nt-mg-from">指定发件邮箱（可选）</label>
+          <input class="field" id="f-nt-mg-from" name="notify_mg_from" type="text"
+                 value="{{ values.notify_mg_from }}" placeholder="留空由邮件网关自动均衡" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="f-nt-mg-prefix">主题前缀（可选）</label>
+          <input class="field" id="f-nt-mg-prefix" name="notify_mg_subject_prefix" type="text"
+                 value="{{ values.notify_mg_subject_prefix }}" placeholder="如：[提醒]">
+        </div>
+      </div>
+      <span class="field-hint">邮件网关默认在宿主机 18765 端口监听（compose 已配 host.docker.internal）；同一个会话的多个任务建议共用一个 mgw_ 调用密钥，发件邮箱留空会按剩余额度自动均衡。</span>
+    </div>
+
+    <div class="check-row">
       <input type="checkbox" id="nt-pushplus" name="notify_types" value="pushplus" {% if 'pushplus' in values.notify_types %}checked{% endif %}>
       <label for="nt-pushplus"><strong>PushPlus</strong> <span class="t-footnote t-secondary"> · 微信推送</span></label>
     </div>

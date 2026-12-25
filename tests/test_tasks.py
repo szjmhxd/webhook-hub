@@ -34,6 +34,7 @@ from app.task_engine import (
     send_discord,
     send_feishu,
     send_gotify,
+    send_mail_gateway,
     send_ntfy,
     send_onebot,
     send_pushplus,
@@ -770,6 +771,87 @@ def test_extended_notification_senders():
         srv.close()
 
 
+def test_send_mail_gateway_posts_to_relay():
+    seen: list[tuple[str, str | None, dict]] = []
+    outer = seen
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            outer.append((self.path, self.headers.get("X-API-Key"), body))
+            if "失败" in str(body.get("subject") or ""):
+                payload = json.dumps({"ok": False, "code": "send_failed", "error": "SMTP 认证失败"}).encode()
+                status = 502
+            else:
+                payload = json.dumps({"ok": True, "id": "s_1", "mode": "auto"}).encode()
+                status = 200
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_port}"
+    try:
+        cfg = {"api_base": base, "api_key": "mgw_test_agent_key", "to": "a@qq.com, b@qq.com", "subject_prefix": "[提醒] "}
+        assert send_mail_gateway(None, cfg, "任务通知", "正文") == "ok"
+        path, key, body = seen[-1]
+        assert path == "/api/v1/send"
+        assert key == "mgw_test_agent_key"
+        assert body == {"to": ["a@qq.com", "b@qq.com"], "subject": "[提醒]任务通知", "text": "正文"}
+
+        # 指定发件邮箱时带上 from（不走自动均衡）
+        send_mail_gateway(None, {**cfg, "from": "notice@163.com"}, "日报", "见正文")
+        assert seen[-1][2]["from"] == "notice@163.com"
+        assert seen[-1][2]["subject"] == "[提醒]日报"
+
+        # 收件人 / 密钥 / 地址缺失时本地直接报错，不发请求
+        count_before = len(seen)
+        for bad_cfg, keyword in (
+            ({**cfg, "to": ""}, "收件人"),
+            ({**cfg, "api_key": ""}, "调用密钥"),
+            ({**cfg, "api_base": "ftp://relay"}, "邮件网关地址"),
+        ):
+            try:
+                send_mail_gateway(None, bad_cfg, "x", "y")
+                raise AssertionError("should raise for " + keyword)
+            except RuntimeError as exc:
+                assert keyword in str(exc)
+        assert len(seen) == count_before
+
+        # 中转站返回 502 / ok=false 时抛出带错误码与原因的异常
+        try:
+            send_mail_gateway(None, cfg, "失败的通知", "正文")
+            raise AssertionError("should raise")
+        except RuntimeError as exc:
+            assert "send_failed" in str(exc) and "SMTP 认证失败" in str(exc)
+    finally:
+        srv.shutdown()
+
+    # 列表摘要脱敏
+    summary = describe_notifiers([
+        {"type": "mail_gateway", "config": {"to": "a@qq.com", "api_key": "mgw_abcdef123456"}},
+    ])
+    assert "邮件网关" in summary and "a@qq.com" in summary
+    assert "mgw_abcdef123456" not in summary
+
+    # send_notification 已接入该渠道（按 type 分发到 send_mail_gateway）
+    called = []
+    original = task_engine.send_mail_gateway
+    try:
+        task_engine.send_mail_gateway = lambda settings, config, subject, body: called.append((config.get("api_key"), subject, body)) or "ok"
+        task_engine.send_notification(None, {"type": "mail_gateway", "config": cfg}, {"subject": "S", "body": "B", "payload": {}})
+    finally:
+        task_engine.send_mail_gateway = original
+    assert called == [("mgw_test_agent_key", "S", "B")]
+
+
 def test_send_websocket_sends_json_payload():
     from websockets.sync.server import serve
 
@@ -923,7 +1005,7 @@ def test_task_crud_inline_notifiers_and_run_test(monkeypatch):
     # 默认未勾选任何渠道，各渠道配置区都不展示
     classes = _section_classes(page.text)
     assert set(classes) == {
-        "webhook", "websocket", "email", "feishu", "wecom", "dingtalk", "bark",
+        "webhook", "websocket", "email", "mail_gateway", "feishu", "wecom", "dingtalk", "bark",
         "serverchan", "gotify", "ntfy", "pushplus", "xxtui", "telegram", "discord", "onebot",
     }
     assert all("hidden" in cls.split() for cls in classes.values())

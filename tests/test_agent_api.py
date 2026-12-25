@@ -692,3 +692,93 @@ def test_agent_tasks_crud_notifiers_masking_preserve_and_run(monkeypatch):
     assert client.get(f"/api/agent/tasks/{task_id}", headers=_headers(admin_key)).status_code == 404
     assert client.delete(f"/api/agent/tasks/{task_id}", headers=_headers(admin_key)).status_code == 404
     assert client.get(f"/api/agent/tasks/{task_id}/logs", headers=_headers(admin_key)).status_code == 404
+
+
+def test_agent_task_mail_gateway_notifier_masking_and_validation(monkeypatch):
+    client, store = make_client()
+    admin_key = _issue_key(store, ["sessions:read", "sessions:write", "tasks:read", "tasks:write", "tasks:run"])
+    assert client.post("/api/agent/sessions", headers=_headers(admin_key), json={"session": "relay"}).status_code == 201
+
+    payload = {
+        "session": "relay",
+        "name": "走邮件网关通知",
+        "cron": "0 9 * * *",
+        "conditions": [{"type": "keyword", "value": "已领取"}],
+        "notifiers": [
+            {
+                "type": "mail_gateway",
+                "config": {
+                    "api_base": "http://host.docker.internal:18765",
+                    "api_key": "mgw_secret_agent_key",
+                    "to": "owner@qq.com",
+                    "subject_prefix": "[提醒] ",
+                    "from": "notice@163.com",
+                },
+            }
+        ],
+    }
+    created = client.post("/api/agent/tasks", headers=_headers(admin_key), json=payload)
+    assert created.status_code == 201, created.text
+    task = created.json()["task"]
+    task_id = task["id"]
+    notifier = task["notifiers"][0]
+    assert notifier["type"] == "mail_gateway"
+    assert notifier["name"] == "邮件网关"
+    assert notifier["config"]["api_key"] == "***"
+    assert notifier["config"]["to"] == "owner@qq.com"
+    assert "mgw_secret_agent_key" not in created.text
+    assert "邮件网关" in task["notifier_summary"]
+    assert "mgw_secret_agent_key" not in task["notifier_summary"]
+    stored = store.tasks[0]["notifiers"][0]["config"]
+    assert stored["api_key"] == "mgw_secret_agent_key"
+    assert stored["api_base"] == "http://host.docker.internal:18765"
+    assert stored["from"] == "notice@163.com"
+
+    # 只改收件人 + 传 "***" 沿用旧密钥；未传 api_base 时保持原值
+    patched = client.patch(
+        f"/api/agent/tasks/{task_id}",
+        headers=_headers(admin_key),
+        json={"notifiers": [{"type": "mail_gateway", "config": {"to": "a@qq.com, b@qq.com", "api_key": "***"}}]},
+    )
+    assert patched.status_code == 200, patched.text
+    cfg = patched.json()["task"]["notifiers"][0]["config"]
+    assert cfg["to"] == "a@qq.com, b@qq.com"
+    assert cfg["api_key"] == "***"
+    assert cfg["api_base"] == "http://host.docker.internal:18765"
+    assert store.tasks[0]["notifiers"][0]["config"]["api_key"] == "mgw_secret_agent_key"
+
+    # 新建渠道缺少 api_key 或地址非法时 400
+    missing_key = {
+        **payload,
+        "name": "缺密钥",
+        "notifiers": [{"type": "mail_gateway", "config": {"to": "a@qq.com"}}],
+    }
+    resp_missing = client.post("/api/agent/tasks", headers=_headers(admin_key), json=missing_key)
+    assert resp_missing.status_code == 400
+    assert any("调用密钥" in e for e in resp_missing.json()["errors"])
+    bad_base = {
+        **payload,
+        "name": "地址非法",
+        "notifiers": [{"type": "mail_gateway", "config": {"api_base": "ftp://relay", "api_key": "mgw_x", "to": "a@qq.com"}}],
+    }
+    resp_base = client.post("/api/agent/tasks", headers=_headers(admin_key), json=bad_base)
+    assert resp_base.status_code == 400
+    assert any("邮件网关地址" in e for e in resp_base.json()["errors"])
+
+    # 测试通知会真实走 mail_gateway 渠道（打桩 send_notification）
+    sent_calls = []
+    monkeypatch.setattr(
+        "app.task_engine.send_notification",
+        lambda settings, channel, notif: sent_calls.append(channel["type"]) or "ok",
+    )
+    resp = client.post(f"/api/agent/tasks/{task_id}/test-notify", headers=_headers(admin_key))
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["sent"] == 1
+    assert sent_calls == ["mail_gateway"]
+
+    # meta 里也能看到新渠道与密钥字段
+    meta = client.get("/api/agent/meta", headers=_headers(admin_key))
+    assert meta.status_code == 200
+    channels = meta.json()["channels"]
+    assert channels["mail_gateway"]["name"] == "邮件网关"
+    assert channels["mail_gateway"]["secret_fields"] == ["api_key"]
