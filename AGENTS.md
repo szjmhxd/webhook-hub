@@ -63,7 +63,55 @@ Agent 侧只保存本次任务使用的 Key，**不要写入仓库、代码、UR
 
 > 精确字段、15 种通知渠道配置、响应示例与 Python/curl 示例，全部以 [docs/agent-api.md](docs/agent-api.md) 为准。不要凭猜测传字段——API 会拒绝未知字段并在错误里返回 `allowed_fields`。
 
-### 5. 安全与兼容注意
+### 5. 最小调用示例（已实测）
+
+以下流程已在 NAS 实例上用临时 Key 验证通过：`/me`、`/meta`、会话/任务/消息查询，以及临时会话与任务的创建、修改、日志查询、删除均返回预期状态码（201/200）。把 Key 放在环境变量里，不要写进命令历史或文档：
+
+```bash
+export WHK='whk_<管理员生成的临时 Key>'
+export BASE='http://100.100.10.77:8787'
+
+# 1. 验证 Key、范围与剩余有效期
+curl -s "$BASE/api/agent/me" -H "Authorization: Bearer $WHK"
+
+# 2. 读取可用渠道/条件/范围/通知时机
+curl -s "$BASE/api/agent/meta" -H "Authorization: Bearer $WHK"
+
+# 3. 新建会话（secret.token / secret.receive_url 只在本次响应返回一次）
+curl -s -X POST "$BASE/api/agent/sessions" \
+  -H "Authorization: Bearer $WHK" -H "Content-Type: application/json" \
+  -d '{"session":"my-plugin","display_name":"我的插件","display_fields":["event","message"]}'
+
+# 4. 新建任务：每天 9 点检查消息是否包含 hello，通知到 Webhook
+curl -s -X POST "$BASE/api/agent/tasks" \
+  -H "Authorization: Bearer $WHK" -H "Content-Type: application/json" \
+  -d '{
+    "session": "my-plugin",
+    "name": "我的插件任务",
+    "cron": "0 9 * * *",
+    "conditions": [{"type": "keyword", "value": "hello"}],
+    "notifiers": [{"type": "webhook", "config": {"url": "http://<通知接收端>/hook", "method": "POST"}}]
+  }'
+
+# 5. 验证与排查（把 {id} 换成上一步返回的 task.id）
+curl -s -X POST "$BASE/api/agent/tasks/{id}/test-notify" -H "Authorization: Bearer $WHK"
+curl -s -X POST "$BASE/api/agent/tasks/{id}/run" -H "Authorization: Bearer $WHK"
+curl -s "$BASE/api/agent/tasks/{id}/logs" -H "Authorization: Bearer $WHK"
+
+# 6. 查询消息
+curl -s "$BASE/api/agent/messages?source=my-plugin&keyword=hello&limit=20" \
+  -H "Authorization: Bearer $WHK"
+
+# 7. 清理不再需要的资源（删除不可恢复）
+curl -s -X DELETE "$BASE/api/agent/tasks/{id}" -H "Authorization: Bearer $WHK"
+curl -s -X DELETE "$BASE/api/agent/sessions/my-plugin" -H "Authorization: Bearer $WHK"
+```
+
+- 冒烟测试请使用独立会话名与独立任务，验证后按第 7 步删除；不要对生产会话、任务做创建/删除。
+- `test-notify` 与 `run` 会真实向通知渠道发送请求；先确认 Webhook 地址可访问。
+- `PATCH` 任务时省略 `notifiers` 会保持原通知配置；传了则按新列表替换渠道集合。
+
+### 6. 安全与兼容注意
 
 - 临时 Key 有有效期：长时间运行的 Agent 应请求管理员重新签发，不要复用过期 Key。
 - BetterGI 等只能填写静态 URL 的发送端使用**会话静态 Token 的接收 URL**，不要给它们开启入站 HMAC 签名（默认关闭）。
