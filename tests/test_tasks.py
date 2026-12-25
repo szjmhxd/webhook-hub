@@ -233,18 +233,24 @@ def test_tasks_page_shows_schedule_explanation_and_next_runs():
         "notifiers": [],
     })
     page = client.get("/admin/tasks")
-    assert "运行解读（北京时间）" in page.text
+    assert "运行计划（2 条 cron，北京时间）" in page.text
+    assert "Cron（2 条，北京时间）" not in page.text
     assert "每天 11:00 运行" in page.text and "每天 21:00 运行" in page.text
+    # 每条 cron 一行，行内带下次运行时间
+    assert page.text.count('class="cron-chip mono"') == 2
+    assert page.text.count('class="cron-next"') == 2
     assert "下次运行：" in page.text
+    # 后续 5 次运行时间折叠在整条任务的一个 details 中
+    assert '<details class="schedule-more">' in page.text
     assert "后续 5 次运行时间" in page.text
-    # 5 个 <li> 运行时间
     section = page.text.split("后续 5 次运行时间", 1)[1].split("</ol>", 1)[0]
     assert section.count("<li>") == 5
 
-    # 新建任务表单包含计划解读预览
+    # 新建任务表单包含计划解读预览（同样是行内下次运行 + 折叠）
     form = client.get("/admin/tasks/new")
     assert "计划解读" in form.text
     assert "每天 11:00 运行" in form.text
+    assert '<details class="schedule-more">' in form.text
 
 
 # ---------- 引擎单测 ----------

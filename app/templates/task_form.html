@@ -67,19 +67,24 @@
       <div class="field-label">计划解读</div>
       <ul class="cron-explain-list">
         {% for d in cron_preview.details %}
-        <li><span class="cron-chip mono">{{ d.expr }}</span><span class="cron-explain-text">{{ d.text }}</span></li>
+        <li>
+          <span class="cron-chip mono">{{ d.expr }}</span>
+          <span class="cron-explain-text">{{ d.text }}</span>
+          {% if values.enabled and d.next_run_at %}
+          <span class="cron-next">下次运行：{{ d.next_run_at|fmt_dt }} <span class="t-footnote t-secondary">（{{ d.next_run_relative }}）</span></span>
+          {% endif %}
+        </li>
         {% endfor %}
       </ul>
-      {% if cron_preview.next_runs %}
-      <p class="t-footnote t-secondary mt-2">
-        下次运行：{{ cron_preview.next_run_at|fmt_dt }}（{{ cron_preview.next_run_relative }}{% if cron_preview.interval_text %} · 相邻两次约 {{ cron_preview.interval_text }}{% endif %}）
-      </p>
-      <div class="t-footnote t-secondary mt-2">后续 {{ cron_preview.next_runs|length }} 次运行时间：</div>
-      <ol class="next-run-list">
-        {% for run in cron_preview.next_runs %}<li>{{ run|fmt_dt }}</li>{% endfor %}
-      </ol>
-      {% elif not values.enabled %}
+      {% if not values.enabled %}
       <p class="t-footnote t-secondary mt-2">任务已停用，启用后才会按计划运行。</p>
+      {% elif cron_preview.next_runs %}
+      <details class="schedule-more">
+        <summary class="schedule-more-summary">后续 {{ cron_preview.next_runs|length }} 次运行时间{% if cron_preview.interval_text %}（相邻约 {{ cron_preview.interval_text }}）{% endif %}</summary>
+        <ol class="next-run-list">
+          {% for run in cron_preview.next_runs %}<li>{{ run|fmt_dt }}</li>{% endfor %}
+        </ol>
+      </details>
       {% endif %}
     </div>
     {% endif %}

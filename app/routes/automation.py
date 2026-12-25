@@ -666,8 +666,16 @@ def _schedule_preview(cron_expr: str | None, now: datetime | None = None, enable
     interval_text = ""
     if len(next_runs) >= 2:
         interval_text = humanize_duration(next_runs[1] - next_runs[0])
+    row_details: list[dict] = []
+    for d in details:
+        item = dict(d)
+        expr = item.get("expr") or ""
+        row_next = next_run_times(expr, count=1, now=base_now) if (enabled and expr) else []
+        item["next_run_at"] = row_next[0] if row_next else None
+        item["next_run_relative"] = describe_relative_time(row_next[0], base_now) if row_next else ""
+        row_details.append(item)
     return {
-        "details": details,
+        "details": row_details,
         "next_runs": next_runs,
         "next_run_at": next_runs[0] if next_runs else None,
         "next_run_relative": describe_relative_time(next_runs[0], base_now) if next_runs else "",

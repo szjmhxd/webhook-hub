@@ -67,34 +67,28 @@
   </div>
 
   <div class="task-meta-grid">
-    <div class="meta-item">
-      <span class="meta-label">Cron（{{ t.cron_lines|length }} 条，北京时间）</span>
-      <div class="chip-row">
-        {% for line in t.cron_lines %}
-        <span class="cron-chip mono">{{ line }}</span>
-        {% endfor %}
-      </div>
-    </div>
     <div class="meta-item meta-item--wide">
-      <span class="meta-label">运行解读（北京时间）</span>
+      <span class="meta-label">运行计划（{{ t.cron_lines|length }} 条 cron，北京时间）</span>
       <ul class="cron-explain-list">
         {% for d in t.schedule.details %}
-        <li><span class="cron-chip mono">{{ d.expr }}</span><span class="cron-explain-text">{{ d.text }}</span></li>
+        <li>
+          <span class="cron-chip mono">{{ d.expr }}</span>
+          <span class="cron-explain-text">{{ d.text }}</span>
+          {% if t.enabled and d.next_run_at %}
+          <span class="cron-next">下次运行：{{ d.next_run_at|fmt_dt }} <span class="t-footnote t-secondary">（{{ d.next_run_relative }}）</span></span>
+          {% endif %}
+        </li>
         {% endfor %}
       </ul>
-      {% if t.enabled and t.schedule.next_runs %}
-      <div class="schedule-next">
-        <div class="meta-value">
-          下次运行：{{ t.schedule.next_run_at|fmt_dt }}
-          <span class="t-footnote t-secondary">（{{ t.schedule.next_run_relative }}{% if t.schedule.interval_text %} · 相邻两次约 {{ t.schedule.interval_text }}{% endif %}）</span>
-        </div>
-        <div class="t-footnote t-secondary mt-2">后续 {{ t.schedule.next_runs|length }} 次运行时间：</div>
+      {% if not t.enabled %}
+      <span class="t-footnote t-secondary">任务已停用，启用后才会按计划运行。</span>
+      {% elif t.schedule.next_runs %}
+      <details class="schedule-more">
+        <summary class="schedule-more-summary">后续 {{ t.schedule.next_runs|length }} 次运行时间{% if t.schedule.interval_text %}（相邻约 {{ t.schedule.interval_text }}）{% endif %}</summary>
         <ol class="next-run-list">
           {% for run in t.schedule.next_runs %}<li>{{ run|fmt_dt }}</li>{% endfor %}
         </ol>
-      </div>
-      {% elif not t.enabled %}
-      <span class="t-footnote t-secondary">任务已停用，启用后才会按计划运行。</span>
+      </details>
       {% endif %}
     </div>
     <div class="meta-item">
