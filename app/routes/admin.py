@@ -226,6 +226,7 @@ async def messages_page(
     page: int = 1,
     notice: str = "",
     count: str = "",
+    fragment: str = "",
 ):
     session = _session(request)
     if not session:
@@ -322,30 +323,30 @@ async def messages_page(
         {"value": key, "label": label} for key, label in DEFAULT_FILTER_PRESETS.items()
     ]
 
-    return templates.TemplateResponse(
-        request,
-        "messages.html",
-        {
-            "active": "messages",
-            "session": session,
-            "notice": notice_text,
-            "error": error_text,
-            "messages": messages,
-            "total": total,
-            "page": page,
-            "total_pages": total_pages,
-            "titles": titles,
-            "filters": {"source": source, "keyword": keyword, "since": since, "until": until},
-            "quick": quick,
-            "prev_url": prev_url,
-            "next_url": next_url,
-            "retention_days": settings.retention_days,
-            "default_filters": default_filters,
-            "default_preset_options": default_preset_options,
-            "default_filter_summary": _default_filter_summary(default_filters, titles),
-            "all_messages_url": "/admin?source=&keyword=&since=&until=",
-        },
-    )
+    context = {
+        "active": "messages",
+        "session": session,
+        "notice": notice_text,
+        "error": error_text,
+        "messages": messages,
+        "total": total,
+        "page": page,
+        "total_pages": total_pages,
+        "titles": titles,
+        "filters": {"source": source, "keyword": keyword, "since": since, "until": until},
+        "quick": quick,
+        "prev_url": prev_url,
+        "next_url": next_url,
+        "retention_days": settings.retention_days,
+        "default_filters": default_filters,
+        "default_preset_options": default_preset_options,
+        "default_filter_summary": _default_filter_summary(default_filters, titles),
+        "all_messages_url": "/admin?source=&keyword=&since=&until=",
+    }
+    if fragment == "1":
+        # 自动刷新只取消息列表片段，避免整页刷新关闭筛选设置弹层、丢失滚动位置
+        return templates.TemplateResponse(request, "_messages_panel.html", context)
+    return templates.TemplateResponse(request, "messages.html", context)
 
 
 @router.post("/admin/defaults")

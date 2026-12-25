@@ -289,7 +289,11 @@
     var refreshTimer = null;
     var nextRefreshAt = 0;
     var filterForm = document.querySelector("[data-filter-form]");
+    var defaultForm = document.querySelector(".default-filter-form");
     var filterDirty = false;
+    var defaultDirty = false;
+    var refreshInFlight = false;
+    var refreshNowBtn = document.getElementById("btn-refresh-now");
 
     if (refreshedAt) {
       refreshedAt.textContent = new Date().toLocaleTimeString("zh-CN", { hour12: false });
@@ -305,10 +309,65 @@
     }
     function filterEditing() {
       var active = document.activeElement;
-      if (filterForm && active && filterForm.contains(active) && active.matches("input, select, textarea")) {
-        return true;
+      var guardForms = [filterForm, defaultForm];
+      for (var i = 0; i < guardForms.length; i++) {
+        var form = guardForms[i];
+        if (form && active && form.contains(active) && active.matches("input, select, textarea")) {
+          return true;
+        }
       }
-      return filterDirty;
+      return filterDirty || defaultDirty;
+    }
+    function markRefreshed() {
+      if (refreshedAt) {
+        refreshedAt.textContent = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+      }
+    }
+    function refreshMessages(manual) {
+      var panel = document.getElementById("messages-panel");
+      if (!panel) {
+        // 页面结构异常时退回整页刷新
+        window.location.reload();
+        return;
+      }
+      if (refreshInFlight) return;
+      refreshInFlight = true;
+      var url;
+      try {
+        url = new URL(window.location.href);
+        url.searchParams.set("fragment", "1");
+      } catch (e) {
+        url = null;
+      }
+      if (!url) {
+        refreshInFlight = false;
+        window.location.reload();
+        return;
+      }
+      fetch(url.toString(), {
+        credentials: "same-origin",
+        headers: { "X-Requested-With": "fetch" },
+        cache: "no-store"
+      }).then(function (resp) {
+        if (!resp.ok || resp.redirected) throw new Error("http " + resp.status);
+        return resp.text();
+      }).then(function (html) {
+        var doc = new DOMParser().parseFromString(html, "text/html");
+        var next = doc.getElementById("messages-panel");
+        if (!next) throw new Error("missing panel");
+        var current = document.getElementById("messages-panel");
+        if (!current) throw new Error("missing current panel");
+        current.replaceWith(document.importNode(next, true));
+        markRefreshed();
+      }).catch(function () {
+        if (manual) {
+          window.location.reload();
+        } else if (refreshStatus) {
+          refreshStatus.textContent = "刷新失败，稍后重试";
+        }
+      }).finally(function () {
+        refreshInFlight = false;
+      });
     }
     function renderRefreshStatus() {
       if (!refreshStatus) return;
@@ -334,7 +393,8 @@
           scheduleRefresh();
           return;
         }
-        window.location.reload();
+        refreshMessages(false);
+        scheduleRefresh();
       }, refreshSeconds() * 1000);
     }
 
@@ -349,6 +409,14 @@
       filterForm.addEventListener("input", function () { filterDirty = true; renderRefreshStatus(); });
       filterForm.addEventListener("change", function () { filterDirty = true; renderRefreshStatus(); });
       filterForm.addEventListener("submit", function () { filterDirty = false; });
+    }
+    if (defaultForm) {
+      defaultForm.addEventListener("input", function () { defaultDirty = true; renderRefreshStatus(); });
+      defaultForm.addEventListener("change", function () { defaultDirty = true; renderRefreshStatus(); });
+      defaultForm.addEventListener("submit", function () { defaultDirty = false; });
+    }
+    if (refreshNowBtn) {
+      refreshNowBtn.addEventListener("click", function () { refreshMessages(true); });
     }
     autoRefresh.addEventListener("change", function () {
       storeSet(KEY_ON, autoRefresh.checked ? "1" : "0");

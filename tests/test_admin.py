@@ -283,8 +283,14 @@ def test_messages_page_has_refresh_and_auto_refresh_controls():
     for value in ("5", "10", "30", "60", "300"):
         assert f'value="{value}"' in page.text
     assert 'value="10" selected' in page.text
-    # 手动刷新链接保留当前筛选条件
-    assert 'href="/admin?keyword=' in page.text
+    # 手动刷新改为局部刷新按钮（保留当前筛选条件，不整页刷新）
+    assert 'id="btn-refresh-now"' in page.text
+    assert 'id="messages-panel"' in page.text
+    # 局部刷新片段接口只返回消息区域
+    frag = client.get("/admin", params={"keyword": "已领取", "fragment": "1"})
+    assert frag.status_code == 200
+    assert 'id="messages-panel"' in frag.text
+    assert "<html" not in frag.text and "首页默认筛选" not in frag.text
     # 自动刷新控件在无消息时也显示（等待新消息）
     empty_page = client.get("/admin", params={"keyword": "不存在的关键字"})
     assert 'id="auto-refresh"' in empty_page.text
