@@ -61,7 +61,7 @@ Agent 侧只保存本次任务使用的 Key，**不要写入仓库、代码、UR
    - `POST /api/agent/sessions/{session}/rotate-token`，body `{"kind":"receive"}`（默认）或 `{"kind":"read"}`；仅静态模式可用，新明文只在本次响应出现。
    - 删除会话会级联删除该会话的定时任务和运行日志；删除任务会删除其运行日志。
 
-> 精确字段、15 种通知渠道配置、响应示例与 Python/curl 示例，全部以 [docs/agent-api.md](docs/agent-api.md) 为准。不要凭猜测传字段——API 会拒绝未知字段并在错误里返回 `allowed_fields`。
+> 精确字段、16 种通知渠道配置、响应示例与 Python/curl 示例，全部以 [docs/agent-api.md](docs/agent-api.md) 为准。不要凭猜测传字段——API 会拒绝未知字段并在错误里返回 `allowed_fields`。
 
 ### 5. 最小调用示例（已实测）
 
@@ -134,7 +134,7 @@ curl -s -X DELETE "$BASE/api/agent/sessions/my-plugin" -H "Authorization: Bearer
   - `app/routes/agent_keys.py`：`/admin/agent-keys` 临时 Key 管理页面；
   - `app/routes/agent_api.py`：`/api/agent/*` Agent 操作 API（复用 `admin._parse_and_validate_title`、`automation._parse_and_validate_task` 等校验）；
   - `app/agent_auth.py`：临时 Key 生成（`whk_<prefix>_<secret>`）、SHA-256 哈希、scope 校验；
-  - `app/task_engine.py`：cron 调度、条件判断、15 种通知渠道与重试；
+  - `app/task_engine.py`：cron 调度、条件判断、16 种通知渠道与重试；
   - `app/templates/`、`app/static/app.css`、`app/static/app.js`：Apple HIG 风格后台页面与交互。
 - 文档：`README.md`（部署、配置、使用流程）、`docs/对话记录.md`（版本演进与踩坑）、`docs/agent-api.md`（Agent API 手册）。
 

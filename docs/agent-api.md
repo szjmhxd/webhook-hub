@@ -7,7 +7,7 @@
 Webhook Hub Agent API 让 Agent 用**临时 API Key** 完成以下操作：
 
 - 查看、创建、修改、删除**会话**（接收入口、Token 模式、IP 策略、保留策略、关键字段、图片字段、请求签名等）；
-- 查看、创建、修改、删除**会话定时任务**，配置 15 种**通知渠道**，发送测试通知、立即运行任务、查看运行日志；
+- 查看、创建、修改、删除**会话定时任务**，配置 16 种**通知渠道**，发送测试通知、立即运行任务、查看运行日志；
 - 只读查询消息记录。
 
 ---
@@ -292,7 +292,7 @@ curl -X DELETE "http://<host>:8787/api/agent/sessions/bettergi" \
 - 密钥字段在响应中为 `"***"`；更新时传 `"***"`、空字符串或省略该字段表示**沿用旧密钥**；新建渠道（或旧配置中没有该密钥）时必须提供真实值，否则校验失败；
 - 非密钥字段传空字符串可清空；传未知字段或未知渠道类型返回 `400`。
 
-### 5.3 15 种通知渠道配置
+### 5.3 16 种通知渠道配置
 
 带 `*` 的为密钥字段，响应中脱敏为 `"***"`。
 
@@ -301,6 +301,7 @@ curl -X DELETE "http://<host>:8787/api/agent/sessions/bettergi" \
 | `webhook` | Webhook | `url`（http/https 必填）、`method`（`POST` 默认 / `GET`）、`headers`（可选，`"K: V"` 多行字符串或对象）、`body_template`（可选）、`content_type`（默认 `application/json`） |
 | `websocket` | WebSocket | `url`（ws/wss 必填）、`headers`（可选，同 webhook） |
 | `email` | 邮箱 | `to`（收件人，必填，可多个）、`subject_prefix`、`smtp_host`（主机名如 `smtp.example.com`，必填）、`smtp_port`（默认 465）、`smtp_user`（必填）、`smtp_password`（授权码/密码，必填*）、`smtp_from_name`（默认 `Webhook Hub`） |
+| `mail_gateway` | 邮件网关（飞牛 mail-gateway 中转） | `api_base`（默认 `http://host.docker.internal:18765`，即宿主机 18765 端口的 mail-gateway）、`api_key`（必填*，`mgw_` 开头的中转调用密钥）、`to`（收件人，必填，可多个用逗号分隔）、`subject_prefix`（可选）、`from`（可选，指定发件邮箱；留空由邮件网关按剩余额度自动均衡）。同一会话的多个任务建议共用一个 `api_key` |
 | `pushplus` | PushPlus | `token`（必填*）、`topic`、`template`（`txt` 默认 / `html` / `markdown`） |
 | `xxtui` | XXTUI（xxtui.com） | `token`（API Key，必填*）、`api_base`（默认 `https://www.xxtui.com`）、`channel`（可选：`WX_MP` / `WX_QY_ROBOT` / `DING_ROBOT` / `FEI_SHU_ROBOT` / `BARK` / `EMAIL` / `SMS_VOICE` / `CMCC_NEWMSG` / `CUSTOM_HTTP`） |
 | `feishu` | 飞书机器人 | `webhook_url`（必填*）、`secret`（加签密钥，可选*） |
