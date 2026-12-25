@@ -1,6 +1,6 @@
 # Webhook Hub
 
-自建 Webhook 接收服务：接收任意来源的 HTTP 通知，按「会话」独立校验 Token（关闭 / 静态 / 动态）与 IP 黑白名单，原样落库 MySQL，并提供 Web 管理页面与只读查询 API。
+自建 Webhook 接收服务：接收任意来源的 HTTP 通知，按「会话」独立校验 Token（关闭 / 静态 / 动态）、可选入站 HMAC 签名与 IP 黑白名单，原样落库 MySQL，并提供 Web 管理页面与只读查询 API。
 
 需求文档：[webhook服务需求文档.md](./webhook服务需求文档.md)
 
@@ -28,11 +28,13 @@
   - Token 传递方式：URL 路径 / `X-Webhook-Token` 请求头（可同时允许）
   - 动态 Token 规则：默认 **HMAC-SHA256(密钥 = UTC+8 日期 YYYYMMDD, 明文 = 会话)**，小写十六进制取前 32 位，每天 00:00（Asia/Shanghai）更换；可按会话配置明文、时区、日期格式（天/小时/分钟）、算法、输出长度、容错窗口
   - IP 黑白名单：单 IP 与 CIDR 网段；黑名单优先拒绝；默认信任 `X-Forwarded-For` 第一跳 / `X-Real-IP` / TCP 直连 IP
-- **Web 管理后台**（账号密码登录 + CSRF 保护）：消息分页列表、按来源/时间/关键字筛选、「今天 4 点后」等快捷范围、**首页默认筛选**（可设置默认只显示某个会话/关键字/时间范围，访问 `/admin` 无筛选参数时自动套用；筛选栏「重置」可临时查看全部）、手动刷新与自动定时刷新（5 秒 / 10 秒 / 30 秒 / 1 分钟 / 5 分钟可调，偏好记在浏览器本地；编辑筛选或标签页不可见时自动暂停）、详情查看、删除、清理过期消息；会话管理（新增/编辑/停用/删除、脱敏展示 Token、动态 Token 倒计时；每张会话卡片可直接跳转到该会话的「查看消息」和「定时任务」）。
+  - 可选请求签名：每个会话可单独开启 HMAC-SHA256 入站签名校验（`X-Webhook-Timestamp` + `X-Webhook-Signature`，默认窗口 300 秒，进程内防重放）；默认关闭，完全沿用路径 Token 模式，兼容无法自定义请求头的 BetterGI
+- **Web 管理后台**（账号密码登录 + CSRF 保护 + 连续失败限流锁定）：消息分页列表、按来源/时间/关键字筛选、「今天 4 点后」等快捷范围、**首页默认筛选**（可设置默认只显示某个会话/关键字/时间范围，访问 `/admin` 无筛选参数时自动套用；筛选栏「重置」可临时查看全部）、手动刷新与自动定时刷新（5 秒 / 10 秒 / 30 秒 / 1 分钟 / 5 分钟可调，偏好记在浏览器本地；编辑筛选或标签页不可见时自动暂停；自动刷新只拉取 `?fragment=1` 的消息列表片段做局部替换，不会整页 reload 关闭「首页默认筛选」弹层或丢失滚动位置）、详情查看、删除、清理过期消息；会话管理（新增/编辑/停用/删除、脱敏展示 Token、动态 Token 倒计时；每张会话卡片可直接跳转到该会话的「查看消息」和「定时任务」）。
 - **消息展示**：每个会话可配置「关键字段」（逗号分隔，支持 `data.title` 这类点路径），消息列表与详情页突出展示这些字段的值；还可配置「图片字段」（逗号分隔，最多 12 个，支持多个字段，每个字段可以是单张图片、图片数组或嵌套对象），多个字段的多张图片会按顺序一起在列表显示缩略图、详情页显示原图，自动识别 `data:image/...;base64` 前缀与裸 base64（JPEG/PNG/GIF/WEBP）；图片字段留空时仍自动扫描整条消息中的内嵌图片，原始内容中省略 base64。
 - **只读查询 API**：`GET /api/messages`（供青龙定时脚本使用，也可用只读 MySQL 账号直连）。鉴权支持全局 `READ_API_TOKEN`（可查所有会话），也支持每个会话在编辑页单独设置「查询 API Token」：仅全局 Token / 独立静态 / 独立动态（默认规则同动态接收 Token：明文=会话标识，密钥=UTC+8 日期 YYYYMMDD，HMAC-SHA256 前 32 位，规则可调）；会话独立 Token 只能查询带 `source=<该会话标识>` 的请求。「仅全局 Token」不会使用接收消息的 Token，全局 `READ_API_TOKEN` 未配置时无法查询。
-- **会话定时任务**：每个会话可创建多条定时任务，每条可写多行 5 段 cron（按 Asia/Shanghai 解释，同一分钟只触发一次）；可配置查询范围（今日业务日界起 / 最近 N 小时 / 最近 N 分钟 / 全部历史）、判断条件（内容包含、JSON 字段等于/包含，条件全部/任一满足，且兼容 `\uXXXX` 转义中文）、通知时机（符合条件时通知 / 不符合条件时通知）。任务列表与表单会给出**运行解读**（如「每天 11:00 运行」）、**下次运行时间**、**后续 5 次运行时间**以及相邻两次的大致间隔；支持立即运行、启停、编辑、删除，并记录最近运行状态与说明；每个任务可查看「运行日志」（每次定时触发/手动运行的触发方式、状态与结果说明，支持按状态筛选和分页，每个任务保留最近 300 条）。
-- **任务独立通知渠道**：每个会话的每条定时任务单独配置通知渠道，可多选：Webhook（POST JSON 或 GET，支持自定义请求头与请求体模板）、WebSocket（向目标 WS 地址发送 JSON）、邮箱（任务内独立填写 SMTP 服务器、端口、账号、授权码与发件人显示名）、飞书机器人（支持加签）、企业微信机器人、钉钉机器人（支持加签）、Bark、Server酱（Turbo / Server酱³）、Gotify、ntfy、PushPlus、XXTUI（xxtui.com）、Telegram、Discord、OneBot（OneBot v11 HTTP API，适配 NapCat / LLOneBot 等）。每个任务可点「测试通知」验证；Token/授权码/机器人 Webhook 地址在列表中脱敏，编辑时留空不修改。
+- **会话定时任务**：每个会话可创建多条定时任务，每条可写多行 5 段 cron（按 Asia/Shanghai 解释，同一分钟只触发一次）；可配置查询范围（今日业务日界起 / 最近 N 小时 / 最近 N 分钟 / 全部历史）、判断条件（内容包含、JSON 字段等于/包含，条件全部/任一满足，且兼容 `\uXXXX` 转义中文）、通知时机（符合条件时通知 / 不符合条件时通知）。任务列表与表单按「每个 cron 一行」展示中文解读与**该行的下次运行时间**，整条任务用一个可折叠 `<details>` 展示**后续 5 次运行时间**与相邻两次的大致间隔；支持立即运行、启停、编辑、删除，并记录最近运行状态与说明；每个任务可查看「运行日志」（每次定时触发/手动运行的触发方式、状态与结果说明，支持按状态筛选和分页，每个任务保留最近 300 条）。
+- **任务独立通知渠道**：每个会话的每条定时任务单独配置通知渠道，可多选：Webhook（POST JSON 或 GET，支持自定义请求头与请求体模板）、WebSocket（向目标 WS 地址发送 JSON）、邮箱（任务内独立填写 SMTP 服务器、端口、账号、授权码与发件人显示名）、飞书机器人（支持加签）、企业微信机器人、钉钉机器人（支持加签）、Bark、Server酱（Turbo / Server酱³）、Gotify、ntfy、PushPlus、XXTUI（xxtui.com）、Telegram、Discord、OneBot（OneBot v11 HTTP API，适配 NapCat / LLOneBot 等）。同一任务多个渠道**并发发送**，单渠道失败按 `NOTIFY_RETRY_ATTEMPTS` 指数退避重试并记录每次尝试耗时；每个任务可点「测试通知」验证；Token/授权码/机器人 Webhook 地址在列表中脱敏，编辑时留空不修改。
+- **搜索与性能**：`messages` 表新增 `search_text` 列（启动时自动回填历史消息）：解码 JSON `\uXXXX` 转义并省略内嵌图片 base64，关键字筛选只需对该列做一次 `LIKE`，不再扫描 `LONGTEXT body` 与多组转义模式。
 - **自动清理**：每个会话可单独设置消息保留天数（跟随全局默认 30 天 / 自定义 1~3650 天 / 永久保留）；后台每小时检查一次，也可在「消息」页手动触发；会话删除后的残留消息按全局天数清理。
 - **日志脱敏**：访问日志中 `/hook/<会话>/<token>` 的 token 显示为 `***`；静态 Token 不在页面与日志中明文回显。
 
@@ -44,21 +46,22 @@ app/
   config.py          环境变量配置
   db.py              MySQL 连接池与数据访问（messages / titles / session_tasks）
   task_engine.py     定时任务 cron 调度、条件判断、多渠道通知发送
-  security.py        静态/动态 Token 计算与校验
+  security.py        静态/动态 Token 计算与校验、可选入站 HMAC 签名与防重放
   ip_policy.py       IP 黑白名单与客户端 IP 解析
   message_view.py    消息 JSON 关键字段与内嵌图片解析
-  web_auth.py        管理后台会话 Cookie、CSRF
+  web_auth.py        管理后台会话 Cookie、CSRF、登录失败限流
   routes/hook.py     POST /hook/...
   routes/admin.py    /admin 管理后台
   routes/automation.py /admin/tasks 管理后台
   routes/api.py      GET /api/messages
   templates/         Jinja2 页面（Apple HIG 风格）
   static/            app.css / app.js
+scripts/             运维脚本（MySQL 备份、watchtower 更新诊断）
 sql/schema.sql       表结构（启动时也会自动 CREATE TABLE IF NOT EXISTS）
 docs/对话记录.md     开发对话存档、版本演进、关键决策与踩坑记录
 docs/images/         管理后台界面截图（已脱敏）
 qinglong/            青龙每日奖励检查脚本（可选，网页定时任务已内置同类能力）
-tests/               pytest 自动化测试（97 项）
+tests/               pytest 自动化测试（106 项）
 ```
 
 ## 快速开始（NAS / Docker）
@@ -125,6 +128,24 @@ curl -s http://127.0.0.1:8787/api/health   # version 变为新短 commit 即上�
 | watchtower 崩溃循环：读配置失败 | 挂载源路径不存在，Docker 建成了目录 | 若改用私有包，先 `ls -ld /root/.docker/config.json` 确认是文件 |
 | Actions 推镜像 403 | 仓库 Workflow 默认权限为 read | 仓库 Settings → Actions → General → Workflow permissions 选 Read and write（本仓库已设置） |
 
+**如何判断 watchtower 是「连不上 GitHub」还是「GitHub 没有新更新」？**
+
+在 NAS 的部署目录（`/vol1/1000/docker/webhook`）执行诊断脚本，它会一次给出本地/远端 digest、watchtower 日志关键行和结论：
+
+```bash
+chmod +x scripts/check_update.sh
+EXPECTED_VERSION=$(git rev-parse --short HEAD 2>/dev/null || true) ./scripts/check_update.sh
+```
+
+也可以手动按三步判断：
+
+1. **先看网络通不通**：`curl -sS -o /dev/null -w '%{http_code}\n' --max-time 10 https://ghcr.io/v2/`，返回 `401` 或 `200` 说明 GitHub/GHCR 可达；超时、`000`、DNS 报错说明连不上（检查 NAS 的 DNS、代理、容器网络）。
+2. **比较本地与远端 digest**：
+   - 本地：`docker image inspect ghcr.io/szjmhxd/webhook-hub:latest --format '{{index .RepoDigests 0}}'`
+   - 远端：向 GHCR 要 manifest 的 `Docker-Content-Digest`（脚本已封装，`curl -I` 带匿名 token 即可看到；或 `docker manifest inspect ghcr.io/szjmhxd/webhook-hub:latest` 确认 tag 存在）
+   - 两边 digest **相同** = GitHub 上没有新镜像（再看 GitHub Actions 是否构建成功、是否推送了 `latest`）；**不同** = 远端有新镜像但本地没更新，问题在 watchtower 拉取/重启环节。
+3. **看 watchtower 日志**：`docker logs webhook-hub-watchtower --tail=200`。出现 `No new images found` 表示网络和鉴权正常且远端没有新 digest；出现 `timeout`、`dial tcp`、`no such host`、`connection refused`、`TLS`、`401/403 denied` 才是连不上或鉴权失败。若日志显示 `Found new image` 后停在 `Stopping/Creating` 之后，检查 `/api/health` 的 `version` 是否变成新短 commit。
+
 **镜像标签**：`latest`（watchtower 使用）、`main`（分支）、裸短 commit（如 `b518c05`，回溯用）。构建时短 commit 通过 `BUILD_VERSION` 注入，`/api/health` 与页面页脚可见。本地调试可直接 `docker build --build-arg BUILD_VERSION=dev -t webhook-hub:dev .`。
 
 ## 配置项（环境变量）
@@ -142,12 +163,17 @@ curl -s http://127.0.0.1:8787/api/health   # version 变为新短 commit 即上�
 | `ADMIN_PASSWORD` | — | 管理后台密码（必填） |
 | `SESSION_SECRET` | — | 会话 Cookie 签名密钥（必填，≥16 位随机串） |
 | `SESSION_MAX_AGE` | `43200` | 登录会话有效期（秒） |
+| `LOGIN_MAX_ATTEMPTS` | `5` | 同一来源 IP 连续登录失败多少次后临时锁定（1~50） |
+| `LOGIN_LOCK_SECONDS` | `300` | 登录锁定时长（秒，10~86400） |
+| `COOKIE_SECURE` | `false` | HTTPS 部署设为 `true`，会话 Cookie 仅允许 HTTPS 携带；纯 HTTP 直连保持 `false` |
 | `READ_API_TOKEN` | 空 | 全局只读查询 API 的 Token（可查所有来源）；留空则全局通道关闭，仍可使用会话独立查询 Token |
 | `MAX_BODY_MB` | `2` | body 大小上限（MB，1~5） |
 | `TRUST_PROXY_HEADERS` | `true` | 是否信任 `X-Forwarded-For` / `X-Real-IP`（局域网有代理时保持 true） |
 | `RETENTION_DAYS` | `30` | 默认保留天数（未单独设置保留规则的会话/已删除会话的残留消息使用） |
 | `CLEANUP_INTERVAL_SECONDS` | `3600` | 过期清理检查间隔（秒） |
 | `TASK_POLL_INTERVAL_SECONDS` | `15` | 后台检查会话定时任务 cron 的间隔（秒，5~300） |
+| `NOTIFY_RETRY_ATTEMPTS` | `3` | 单个通知渠道失败后的最大尝试次数（1~5）；同一任务的多个渠道会并行发送 |
+| `NOTIFY_RETRY_DELAY_MS` | `500` | 通知重试初始退避（毫秒，0~5000，按 1x/2x/4x 递增） |
 
 > 邮箱通知的 SMTP 服务器、端口、账号、授权码、发件人显示名均在每条定时任务里单独配置，不使用容器环境变量。
 
@@ -195,6 +221,33 @@ token = hmac.new(date_key.encode(), title.encode(), hashlib.sha256).hexdigest()[
 ```
 
 后台「会话管理」会显示当前动态 Token 与下次更换倒计时，可直接复制。
+
+### 4.1 可选入站请求签名（HMAC + 防重放）
+
+默认关闭；只有会话编辑页勾选「启用请求签名校验」并填写 16~128 位密钥后才生效。**BetterGI 等只能填写静态 URL、无法设置请求头的发送端保持默认关闭即可**；该功能适合能自定义请求头的脚本/服务端。
+
+请求头：
+
+- `X-Webhook-Timestamp`：秒级 Unix 时间戳（与服务器时间相差不超过配置窗口，默认 300 秒）
+- `X-Webhook-Signature`：`sha256=<hex>` 或裸 `<hex>`，其中 `hex = HMAC-SHA256(secret, "{timestamp}.{原始请求体}")`
+
+```python
+import hashlib, hmac, time, urllib.request
+
+url = "http://<NAS IP>:8787/hook/bettergi/<token>"
+secret = "<会话编辑页填写的签名密钥>"
+body = b'{"msg":"signed"}'
+ts = str(int(time.time()))
+sig = hmac.new(secret.encode(), ts.encode() + b"." + body, hashlib.sha256).hexdigest()
+req = urllib.request.Request(url, data=body, headers={
+    "Content-Type": "application/json",
+    "X-Webhook-Timestamp": ts,
+    "X-Webhook-Signature": "sha256=" + sig,
+})
+urllib.request.urlopen(req)
+```
+
+校验顺序：会话/IP/Token → 读取 body → 签名（缺失/过期/错误返回 `401`）→ 同一签名窗口内重复提交返回 `409`（进程内防重放缓存）→ 落库。签名覆盖原始 body 字节，发送时不要重新序列化改变内容。
 
 ### 5. 只读查询 API
 
@@ -285,7 +338,7 @@ python qinglong/setup_qinglong_daily_reward.py --base-url http://100.100.10.77:5
 ```bash
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
-.venv\Scripts\python.exe -m pytest -q        # 82 passed
+.venv\Scripts\python.exe -m pytest -q        # 106 passed
 ```
 
 本地不带 `.env` 也可直接运行 `python -m app` 查看 `/healthz` 与登录页（数据库不可用时接口会明确报错，恢复后自动重连）。
@@ -296,4 +349,17 @@ python -m venv .venv
 
 ## 备份
 
-数据全部在 MySQL：`mysqldump -u root -p webhook_hub > webhook_hub_$(date +%F).sql` 即可备份，容器重建不丢数据。
+数据全部在 MySQL。仓库提供备份脚本 `scripts/backup_mysql.sh`（默认使用容器 `mysql8`、数据库 `webhook_hub`，输出 gzip 压缩的完整 dump 到 `/vol1/1000/backup/webhook-hub`，并自动清理超过保留天数的旧备份）：
+
+```bash
+# 在 NAS 部署目录执行（MySQL 容器内已有 MYSQL_ROOT_PASSWORD 时可不传密码；也可显式传 MYSQL_PASSWORD）
+MYSQL_CONTAINER=mysql8 MYSQL_DATABASE=webhook_hub ./scripts/backup_mysql.sh
+
+# 可选：加入 crontab（每天 03:10 备份，保留 14 天）
+crontab -e
+10 3 * * * MYSQL_CONTAINER=mysql8 MYSQL_DATABASE=webhook_hub MYSQL_PASSWORD='***' /vol1/1000/docker/webhook/scripts/backup_mysql.sh >> /vol1/1000/backup/webhook-hub/backup.log 2>&1
+```
+
+脚本会检查 dump 中出现 `Dump completed` 且 `gzip -t` 校验通过后才替换为正式文件；失败时保留退出码非 0，便于 cron 告警。恢复示例：`gunzip -c webhook_hub_YYYYMMDD_HHMMSS.sql.gz | docker exec -i mysql8 mysql -uroot -p webhook_hub`。
+
+> 升级说明：新版本启动时会自动为 `titles` 补 `signature_secret` / `signature_window_seconds` 列、为 `messages` 补 `search_text` 列并回填历史消息；首次启动回填耗时取决于消息数量，之后启动会快速跳过。登录失败限流缓存与 HMAC 防重放缓存为进程内存储，服务重启后自动清空。
