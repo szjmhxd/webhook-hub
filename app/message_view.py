@@ -151,6 +151,17 @@ def pretty_json_redacted(text: str | None) -> str:
     return json.dumps(_redact_images_in_node(obj), ensure_ascii=False, indent=2)
 
 
+def compact_json_redacted(text: str | None) -> str:
+    """紧凑 JSON 并省略图片 base64，供关键词检索保留原始子串匹配语义。"""
+    if not text:
+        return ""
+    try:
+        obj = json.loads(text)
+    except (ValueError, TypeError):
+        return text
+    return json.dumps(_redact_images_in_node(obj), ensure_ascii=False)
+
+
 MAX_FIELDS = 12
 _FIELD_NAME_RE = re.compile(r"^[\w\-.]+$", re.UNICODE)
 

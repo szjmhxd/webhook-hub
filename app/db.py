@@ -17,6 +17,7 @@ from .config import Settings
 from .message_view import (
     MAX_IMAGES,
     clean_summary,
+    compact_json_redacted,
     format_field_value,
     looks_like_image_head,
     split_display_fields,
@@ -47,6 +48,18 @@ TITLE_FIELDS = (
     "signature_secret",
     "signature_window_seconds",
 )
+
+
+def build_search_text(body: str | None, text_content: str | None = None) -> str:
+    """生成关键词检索用的规范化文本：解码 JSON Unicode 转义并省略内嵌图片 base64。
+
+    避免搜索时扫描 LONGTEXT body 里的整段图片 base64；JSON 解析失败时退回原文。
+    """
+    raw = body or ""
+    if not raw:
+        return text_content or ""
+    normalized = compact_json_redacted(raw)
+    return normalized if normalized else (text_content or "")
 
 
 def _like_contains(term: str) -> str:
@@ -310,6 +323,22 @@ class Store:
                         "ADD COLUMN signature_window_seconds INT NOT NULL DEFAULT 300 "
                         "COMMENT '签名时间戳允许偏差秒数（30~3600）' AFTER signature_secret"
                     )
+                # 旧库升级：补关键词检索专用列 search_text，并回填历史消息
+                cur.execute("SHOW COLUMNS FROM messages LIKE 'search_text'")
+                if not cur.fetchone():
+                    cur.execute(
+                        "ALTER TABLE messages ADD COLUMN search_text MEDIUMTEXT NULL "
+                        "COMMENT '关键词检索文本：解码 JSON 转义、省略图片 base64' AFTER text_content"
+                    )
+                while True:
+                    cur.execute(
+                        "SELECT id, body FROM messages WHERE search_text IS NULL ORDER BY id LIMIT 500"
+                    )
+                    pending = cur.fetchall()
+                    if not pending:
+                        break
+                    updates = [(build_search_text(row.get("body")), row["id"]) for row in pending]
+                    cur.executemany("UPDATE messages SET search_text = %s WHERE id = %s", updates)
                 # 旧库升级：定时任务通知渠道从全局表迁移为每条任务自带 notifiers
                 cur.execute("SHOW COLUMNS FROM session_tasks LIKE 'notifiers'")
                 if not cur.fetchone():
@@ -681,15 +710,16 @@ class Store:
         body: str,
         text_content: str | None,
     ) -> int:
+        search_text = build_search_text(body, text_content)
         with self._conn() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     """
                     INSERT INTO messages
-                      (source, received_at, method, content_type, remote_ip, body, text_content)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                      (source, received_at, method, content_type, remote_ip, body, text_content, search_text)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                     """,
-                    (source, received_at, method, content_type, remote_ip, body, text_content),
+                    (source, received_at, method, content_type, remote_ip, body, text_content, search_text),
                 )
                 return int(cur.lastrowid)
 
@@ -717,12 +747,10 @@ class Store:
             where.append("received_at <= %s")
             params.append(until)
         if keyword:
-            patterns = keyword_like_patterns(keyword)
-            conds: list[str] = []
-            for pattern in patterns:
-                conds.append("text_content LIKE %s OR body LIKE %s")
-                params.extend([pattern, pattern])
-            where.append("(" + " OR ".join(conds) + ")")
+            # search_text 已解码 \uXXXX 并省略图片 base64，这里只需一次 LIKE；
+            # 历史数据在 ensure_schema 启动时回填。
+            where.append("search_text LIKE %s")
+            params.append(_like_contains(keyword))
         clause = ("WHERE " + " AND ".join(where)) if where else ""
         offset = max(page - 1, 0) * per_page
 
@@ -868,12 +896,8 @@ class Store:
             where.append("received_at <= %s")
             params.append(until)
         if keyword:
-            patterns = keyword_like_patterns(keyword)
-            conds = []
-            for pattern in patterns:
-                conds.append("text_content LIKE %s OR body LIKE %s")
-                params.extend([pattern, pattern])
-            where.append("(" + " OR ".join(conds) + ")")
+            where.append("search_text LIKE %s")
+            params.append(_like_contains(keyword))
         clause = ("WHERE " + " AND ".join(where)) if where else ""
         with self._conn() as conn:
             with conn.cursor() as cur:

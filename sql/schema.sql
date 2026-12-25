@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS messages (
   remote_ip    VARCHAR(64),
   body         LONGTEXT     NOT NULL COMMENT '原始 body',
   text_content MEDIUMTEXT   COMMENT '提取出的可读文本，供关键词检索',
+  search_text  MEDIUMTEXT   NULL COMMENT '关键词检索文本：解码 JSON 转义、省略图片 base64',
   KEY idx_received_at (received_at),
   KEY idx_source_time (source, received_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

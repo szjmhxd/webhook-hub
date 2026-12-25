@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from datetime import datetime
 
 from app.config import Settings
-from app.db import Store, keyword_like_patterns
+from app.db import Store, build_search_text, keyword_like_patterns
 
 
 class CapturingCursor:
@@ -139,14 +139,27 @@ def test_keyword_like_patterns_match_plain_and_unicode_escaped_json():
     assert r"%100\%\_test%" in keyword_like_patterns("100%_test")
 
 
-def test_list_messages_keyword_filter_includes_escaped_pattern(monkeypatch):
+def test_build_search_text_decodes_unicode_and_redacts_images():
+    import base64
+
+    b64 = base64.b64encode(b"\xff\xd8\xff\xe0" + b"\x00" * 120).decode("ascii")
+    text = build_search_text(r'{"msg":"\u4e18\u4e18","screenshot":"' + b64 + '"}')
+    assert "丘丘" in text
+    assert r"\u4e18\u4e18" not in text
+    assert b64[:80] not in text
+    assert "已在上方展示" in text
+    assert build_search_text("plain text") == "plain text"
+    assert build_search_text("", "fallback") == "fallback"
+
+
+def test_list_messages_keyword_filter_uses_search_text(monkeypatch):
     store, log = _store_with_capture(monkeypatch)
     rows, total = store.list_messages(keyword="丘丘")
     assert total == 1
     count_sql, count_params = log[0]
-    assert "text_content LIKE %s" in count_sql and count_sql.count("LIKE") == 6
-    assert "%丘丘%" in count_params
-    assert r"%\\u4e18\\u4e18%" in count_params
+    # 只需一次 search_text LIKE，不再同时扫 text_content + LONGTEXT body 的多组转义模式
+    assert "search_text LIKE %s" in count_sql and count_sql.count("LIKE") == 1
+    assert any("丘丘" in str(p) for p in count_params)
     _assert_pymysql_format_ok(count_sql, count_params)
     for sql, params in log:
         _assert_pymysql_format_ok(sql, params)
@@ -159,10 +172,10 @@ def test_list_messages_full_sql_survives_pymysql_percent_formatting(monkeypatch)
         _assert_pymysql_format_ok(sql, params)
 
 
-def test_list_messages_full_keyword_filter_includes_escaped_pattern(monkeypatch):
+def test_list_messages_full_keyword_filter_uses_search_text(monkeypatch):
     store, log = _store_with_capture(monkeypatch)
     store.list_messages_full(keyword="丘丘", limit=10)
     sql, params = log[0]
-    assert "LIKE" in sql and sql.count("LIKE") == 6
-    assert "%丘丘%" in params and r"%\\u4e18\\u4e18%" in params
+    assert "search_text LIKE %s" in sql and sql.count("LIKE") == 1
+    assert any("丘丘" in str(p) for p in params)
     _assert_pymysql_format_ok(sql, params)
