@@ -1,0 +1,117 @@
+{% extends "admin_base.html" %}
+{% block title %}接入密钥 · Webhook Hub{% endblock %}
+{% block page_title %}接入密钥{% endblock %}
+
+{% block toolbar_actions %}
+  <span class="badge mono">Agent API /api/agent</span>
+{% endblock %}
+
+{% block content %}
+{% if new_key %}
+<section class="card key-reveal" role="status" aria-label="新生成的临时 Key">
+  <div class="title-card-head">
+    <div class="title-card-name">
+      <h2 class="t-title-3">临时 Key 已生成</h2>
+      <span class="t-footnote t-secondary">用途：{{ new_key_name }}</span>
+    </div>
+    <span class="badge badge--success"><span class="badge-dot" aria-hidden="true"></span>仅本次显示</span>
+  </div>
+  <div class="field-group">
+    <label class="field-label" for="new-agent-key">临时 API Key</label>
+    <div class="url-row">
+      <input class="field field--mono" id="new-agent-key" type="text" readonly value="{{ new_key }}">
+      <button class="btn btn--prominent btn--compact" type="button" data-copy="#new-agent-key">复制 Key</button>
+    </div>
+    <span class="field-hint">请立即复制并交给 Agent。服务端只保存哈希，离开本页后无法再次查看完整 Key；到期自动失效，也可在下方列表随时吊销。</span>
+  </div>
+</section>
+{% endif %}
+
+<section class="card" aria-label="生成临时 Key">
+  <h2 class="t-title-3">生成临时 Key</h2>
+  <p class="t-subhead t-secondary mb-3">给每个 Agent / 插件单独签发，按需授予权限并设置有效期；不再使用时吊销即可。</p>
+  <form method="post" action="/admin/agent-keys">
+    <input type="hidden" name="csrf_token" value="{{ session.csrf }}">
+    <div class="key-form-grid">
+      <div class="field-group">
+        <label class="field-label" for="key-name">用途 / 领取人</label>
+        <input class="field" id="key-name" name="name" type="text" maxlength="80" required value="{{ form_name }}" placeholder="例如：BetterGI 插件配置">
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="key-ttl">有效期（分钟）</label>
+        <input class="field" id="key-ttl" name="ttl_minutes" type="number" min="{{ min_ttl }}" max="{{ max_ttl }}" step="1" value="{{ form_ttl }}" required>
+        <span class="field-hint">{{ min_ttl }}～{{ max_ttl }} 分钟，默认 {{ 60 }} 分钟</span>
+      </div>
+    </div>
+    <fieldset class="scope-fieldset">
+      <legend class="field-label">权限范围</legend>
+      <div class="scope-grid">
+        {% for scope, label in scope_options %}
+        <label class="check-row scope-item">
+          <input type="checkbox" name="scopes" value="{{ scope }}" {% if scope in selected_scopes %}checked{% endif %}>
+          <span class="scope-text">
+            <span class="t-subhead">{{ label }}</span>
+            <span class="t-caption-1 t-secondary mono">{{ scope }}</span>
+          </span>
+        </label>
+        {% endfor %}
+      </div>
+    </fieldset>
+    <div class="card-actions">
+      <button class="btn btn--prominent" type="submit">生成临时 Key</button>
+      <span class="t-footnote t-secondary">完整 Key 只在生成成功时展示一次</span>
+    </div>
+  </form>
+</section>
+
+<section class="card" aria-label="临时 Key 列表">
+  <h2 class="t-title-3">已生成的临时 Key</h2>
+  {% if not key_rows %}
+  <p class="t-subhead t-secondary">还没有生成任何临时 Key。需要让其他 Agent 配置会话、定时任务或通知时，先在上面生成一个。</p>
+  {% else %}
+  <div class="key-list">
+    {% for k in key_rows %}
+    <article class="key-item">
+      <div class="title-card-head">
+        <div class="title-card-name">
+          <h3 class="t-headline">{{ k.name }}</h3>
+          <span class="t-footnote t-secondary mono">{{ k.display_prefix }}</span>
+        </div>
+        <div class="gap-2">
+          {% if k.status == 'active' %}
+          <span class="badge badge--success"><span class="badge-dot" aria-hidden="true"></span>有效 · 剩余 {{ k.remaining_minutes }} 分钟</span>
+          {% elif k.status == 'revoked' %}
+          <span class="badge badge--error"><span class="badge-dot" aria-hidden="true"></span>已吊销{% if k.revoked_text != '—' %} · {{ k.revoked_text }}{% endif %}</span>
+          {% else %}
+          <span class="badge badge--muted"><span class="badge-dot" aria-hidden="true"></span>已过期</span>
+          {% endif %}
+        </div>
+      </div>
+      <dl class="key-meta">
+        <div><dt>权限</dt><dd>{{ k.scopes_text }}</dd></div>
+        <div><dt>过期时间</dt><dd>{{ k.expires_text }}</dd></div>
+        <div><dt>最近使用</dt><dd>{% if k.last_used_at %}{{ k.last_used_text }}{% if k.last_used_ip %} · {{ k.last_used_ip }}{% endif %}{% else %}尚未使用{% endif %}</dd></div>
+        <div><dt>创建</dt><dd>{{ k.created_text }}{% if k.created_by %} · {{ k.created_by }}{% endif %}</dd></div>
+      </dl>
+      {% if k.status == 'active' %}
+      <div class="card-actions">
+        <form method="post" action="/admin/agent-keys/{{ k.id }}/revoke" class="inline-form"
+              data-confirm="吊销「{{ k.name }}」后，使用该 Key 的 Agent 将立即无法访问 API。确定吊销？">
+          <input type="hidden" name="csrf_token" value="{{ session.csrf }}">
+          <button class="btn btn--destructive btn--compact" type="submit">吊销</button>
+        </form>
+      </div>
+      {% endif %}
+    </article>
+    {% endfor %}
+  </div>
+  {% endif %}
+</section>
+
+<section class="card" aria-label="Agent 接入说明">
+  <h2 class="t-title-3">Agent 如何接入</h2>
+  <p class="t-subhead t-secondary mb-3">把临时 Key、当前站点地址和仓库里的 <span class="mono">docs/agent-api.md</span> 交给 Agent，即可配置会话、定时任务、通知渠道并查询消息。</p>
+  <div class="code-block">Authorization: Bearer whk_xxxxxxxx_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx</div>
+  <p class="t-footnote t-secondary mt-3">接口前缀为 <span class="mono">/api/agent</span>；支持 <span class="mono">Authorization: Bearer &lt;key&gt;</span> 或 <span class="mono">X-API-Key</span> 请求头，不要把 Key 放进 URL 查询参数。权限不足返回 403，Key 无效、过期或已吊销返回 401。</p>
+</section>
+{% endblock %}

@@ -88,3 +88,18 @@ CREATE TABLE IF NOT EXISTS app_settings (
   updated_by    VARCHAR(128) NULL COMMENT '最后修改人',
   created_at    DATETIME    NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS agent_api_keys (
+  id           BIGINT AUTO_INCREMENT PRIMARY KEY,
+  name         VARCHAR(80)  NOT NULL COMMENT '用途/领取人备注',
+  key_prefix   VARCHAR(16)  NOT NULL COMMENT 'Key 前缀（仅用于列表识别）',
+  key_hash     CHAR(64)     NOT NULL UNIQUE COMMENT 'Key 的 SHA-256 哈希，不保存明文',
+  scopes       JSON         NOT NULL COMMENT '权限范围数组，如 ["sessions:read","tasks:write"]',
+  expires_at   DATETIME     NOT NULL COMMENT '过期时间，Asia/Shanghai',
+  created_at   DATETIME     NOT NULL,
+  created_by   VARCHAR(80)  NULL COMMENT '创建人（管理后台账号）',
+  last_used_at DATETIME     NULL,
+  last_used_ip VARCHAR(64)  NULL,
+  revoked_at   DATETIME     NULL COMMENT '吊销时间，NULL=未吊销',
+  KEY idx_agent_key_expires (expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

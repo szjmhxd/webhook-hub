@@ -205,6 +205,22 @@ def _normalize_task(row: dict[str, Any] | None) -> dict[str, Any] | None:
     return item
 
 
+def _normalize_agent_api_key(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not row:
+        return None
+    item = dict(row)
+    scopes = item.get("scopes")
+    if isinstance(scopes, str):
+        try:
+            scopes = json.loads(scopes)
+        except (ValueError, TypeError):
+            scopes = []
+    if not isinstance(scopes, list):
+        scopes = []
+    item["scopes"] = [str(s) for s in scopes if s]
+    return item
+
+
 class Store:
     """所有 MySQL 读写集中在这里，便于测试时用假实现替换。"""
 
@@ -1004,3 +1020,65 @@ class Store:
                     """,
                     (key, value, now, updated_by, now),
                 )
+
+    # ---------- Agent 临时接入密钥（agent_api_keys） ----------
+    def create_agent_api_key(
+        self,
+        *,
+        name: str,
+        key_prefix: str,
+        key_hash: str,
+        scopes: list[str],
+        expires_at: datetime,
+        created_by: str | None = None,
+    ) -> int:
+        now = now_naive()
+        with self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO agent_api_keys
+                      (name, key_prefix, key_hash, scopes, expires_at, created_at, created_by)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        name,
+                        key_prefix,
+                        key_hash,
+                        json.dumps(list(scopes), ensure_ascii=False),
+                        expires_at,
+                        now,
+                        created_by,
+                    ),
+                )
+                return int(cur.lastrowid)
+
+    def list_agent_api_keys(self) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT * FROM agent_api_keys ORDER BY id DESC")
+                return [_normalize_agent_api_key(r) for r in cur.fetchall()]  # type: ignore[misc]
+
+    def get_agent_api_key_by_hash(self, key_hash: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT * FROM agent_api_keys WHERE key_hash = %s", (key_hash,))
+                return _normalize_agent_api_key(cur.fetchone())
+
+    def touch_agent_api_key(self, key_id: int, used_at: datetime, ip: str | None = None) -> None:
+        with self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE agent_api_keys SET last_used_at = %s, last_used_ip = %s WHERE id = %s",
+                    (used_at, ip, key_id),
+                )
+
+    def revoke_agent_api_key(self, key_id: int) -> bool:
+        now = now_naive()
+        with self._conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE agent_api_keys SET revoked_at = %s WHERE id = %s AND revoked_at IS NULL",
+                    (now, key_id),
+                )
+                return cur.rowcount > 0

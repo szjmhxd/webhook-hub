@@ -103,6 +103,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     # 路由
     from .routes.admin import router as admin_router
+    from .routes.agent_api import router as agent_api_router
+    from .routes.agent_keys import router as agent_keys_router
     from .routes.api import router as api_router
     from .routes.automation import router as automation_router
     from .routes.hook import router as hook_router
@@ -111,6 +113,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     app.include_router(api_router)
     app.include_router(admin_router)
     app.include_router(automation_router)
+    app.include_router(agent_keys_router)
+    app.include_router(agent_api_router)
 
     # 静态文件
     from pathlib import Path

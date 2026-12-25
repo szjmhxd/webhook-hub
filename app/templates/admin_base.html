@@ -21,6 +21,10 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
         定时任务
       </a>
+      <a class="sidebar-item" href="/admin/agent-keys" {% if active == 'agent-keys' %}aria-current="page"{% endif %}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l8-8"/><path d="M16 7l2 2"/><path d="M18.5 4.5l2 2"/></svg>
+        接入密钥
+      </a>
       <div class="sidebar-spacer"></div>
       <div class="sidebar-footer">
         <span class="t-footnote t-secondary sidebar-user">已登录：{{ session.u }}</span>
@@ -64,6 +68,10 @@
     <a class="tab" href="/admin/tasks" {% if active == 'tasks' %}aria-current="page"{% endif %}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
       任务
+    </a>
+    <a class="tab" href="/admin/agent-keys" {% if active == 'agent-keys' %}aria-current="page"{% endif %}>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l8-8"/><path d="M16 7l2 2"/><path d="M18.5 4.5l2 2"/></svg>
+      密钥
     </a>
   </nav>
 </div>
