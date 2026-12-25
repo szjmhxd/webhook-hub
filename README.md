@@ -1,8 +1,9 @@
 # Webhook Hub
 
-自建 Webhook 接收服务：接收任意来源的 HTTP 通知，按「会话」独立校验 Token（关闭 / 静态 / 动态）、可选入站 HMAC 签名与 IP 黑白名单，原样落库 MySQL，并提供 Web 管理页面与只读查询 API。
+自建 Webhook 接收服务：接收任意来源的 HTTP 通知，按「会话」独立校验 Token（关闭 / 静态 / 动态）、可选入站 HMAC 签名与 IP 黑白名单，原样落库 MySQL，并提供 Web 管理页面、只读查询 API 与给其他 Agent 使用的临时 Key 操作 API（配置会话、定时任务、通知与查询消息）。
 
-需求文档：[webhook服务需求文档.md](./webhook服务需求文档.md)
+需求文档：[webhook服务需求文档.md](./webhook服务需求文档.md)  
+Agent 接入入口：[AGENTS.md](./AGENTS.md) · 完整 API 手册：[docs/agent-api.md](./docs/agent-api.md)
 
 ## 界面截图
 
@@ -32,6 +33,7 @@
 - **Web 管理后台**（账号密码登录 + CSRF 保护 + 连续失败限流锁定）：消息分页列表、按来源/时间/关键字筛选、「今天 4 点后」等快捷范围、**首页默认筛选**（可设置默认只显示某个会话/关键字/时间范围，访问 `/admin` 无筛选参数时自动套用；筛选栏「重置」可临时查看全部）、手动刷新与自动定时刷新（5 秒 / 10 秒 / 30 秒 / 1 分钟 / 5 分钟可调，偏好记在浏览器本地；编辑筛选或标签页不可见时自动暂停；自动刷新只拉取 `?fragment=1` 的消息列表片段做局部替换，不会整页 reload 关闭「首页默认筛选」弹层或丢失滚动位置）、详情查看、删除、清理过期消息；会话管理（新增/编辑/停用/删除、脱敏展示 Token、动态 Token 倒计时；每张会话卡片可直接跳转到该会话的「查看消息」和「定时任务」）。
 - **消息展示**：每个会话可配置「关键字段」（逗号分隔，支持 `data.title` 这类点路径），消息列表与详情页突出展示这些字段的值；还可配置「图片字段」（逗号分隔，最多 12 个，支持多个字段，每个字段可以是单张图片、图片数组或嵌套对象），多个字段的多张图片会按顺序一起在列表显示缩略图、详情页显示原图，自动识别 `data:image/...;base64` 前缀与裸 base64（JPEG/PNG/GIF/WEBP）；图片字段留空时仍自动扫描整条消息中的内嵌图片，原始内容中省略 base64。
 - **只读查询 API**：`GET /api/messages`（供青龙定时脚本使用，也可用只读 MySQL 账号直连）。鉴权支持全局 `READ_API_TOKEN`（可查所有会话），也支持每个会话在编辑页单独设置「查询 API Token」：仅全局 Token / 独立静态 / 独立动态（默认规则同动态接收 Token：明文=会话标识，密钥=UTC+8 日期 YYYYMMDD，HMAC-SHA256 前 32 位，规则可调）；会话独立 Token 只能查询带 `source=<该会话标识>` 的请求。「仅全局 Token」不会使用接收消息的 Token，全局 `READ_API_TOKEN` 未配置时无法查询。
+- **Agent 临时 Key 与操作 API**：管理后台新增「接入密钥」页（`/admin/agent-keys`），管理员可为其他 Agent / 插件生成带有效期（1～1440 分钟，默认 60）和权限范围（`sessions:read/write`、`tasks:read/write/run`、`messages:read`）的临时 Key；完整 Key 只在生成时显示一次，服务端只存 SHA-256 哈希，支持随时吊销。Agent 用 `Authorization: Bearer whk_...`（或 `X-API-Key`）调用 `/api/agent/*`，即可创建/修改/删除会话与静态 Token 轮换、配置会话定时任务与 15 种通知渠道（密钥响应统一脱敏为 `***`，更新传 `***`/留空沿用旧值）、发送测试通知、立即运行任务、查看运行日志、只读查询消息；`GET /api/agent/me` 与 `/api/agent/meta` 用于自检与发现能力。完整字段与示例见 [docs/agent-api.md](./docs/agent-api.md)。
 - **会话定时任务**：每个会话可创建多条定时任务，每条可写多行 5 段 cron（按 Asia/Shanghai 解释，同一分钟只触发一次）；可配置查询范围（今日业务日界起 / 最近 N 小时 / 最近 N 分钟 / 全部历史）、判断条件（内容包含、JSON 字段等于/包含，条件全部/任一满足，且兼容 `\uXXXX` 转义中文）、通知时机（符合条件时通知 / 不符合条件时通知）。任务列表与表单按「每个 cron 一行」展示中文解读与**该行的下次运行时间**，整条任务用一个可折叠 `<details>` 展示**后续 5 次运行时间**与相邻两次的大致间隔；支持立即运行、启停、编辑、删除，并记录最近运行状态与说明；每个任务可查看「运行日志」（每次定时触发/手动运行的触发方式、状态与结果说明，支持按状态筛选和分页，每个任务保留最近 300 条）。
 - **任务独立通知渠道**：每个会话的每条定时任务单独配置通知渠道，可多选：Webhook（POST JSON 或 GET，支持自定义请求头与请求体模板）、WebSocket（向目标 WS 地址发送 JSON）、邮箱（任务内独立填写 SMTP 服务器、端口、账号、授权码与发件人显示名）、飞书机器人（支持加签）、企业微信机器人、钉钉机器人（支持加签）、Bark、Server酱（Turbo / Server酱³）、Gotify、ntfy、PushPlus、XXTUI（xxtui.com）、Telegram、Discord、OneBot（OneBot v11 HTTP API，适配 NapCat / LLOneBot 等）。同一任务多个渠道**并发发送**，单渠道失败按 `NOTIFY_RETRY_ATTEMPTS` 指数退避重试并记录每次尝试耗时；每个任务可点「测试通知」验证；Token/授权码/机器人 Webhook 地址在列表中脱敏，编辑时留空不修改。
 - **搜索与性能**：`messages` 表新增 `search_text` 列（启动时自动回填历史消息）：解码 JSON `\uXXXX` 转义并省略内嵌图片 base64，关键字筛选只需对该列做一次 `LIKE`，不再扫描 `LONGTEXT body` 与多组转义模式。
@@ -50,18 +52,23 @@ app/
   ip_policy.py       IP 黑白名单与客户端 IP 解析
   message_view.py    消息 JSON 关键字段与内嵌图片解析
   web_auth.py        管理后台会话 Cookie、CSRF、登录失败限流
+  agent_auth.py      Agent 临时 Key 生成/哈希/scope 校验
   routes/hook.py     POST /hook/...
   routes/admin.py    /admin 管理后台
   routes/automation.py /admin/tasks 管理后台
   routes/api.py      GET /api/messages
+  routes/agent_keys.py /admin/agent-keys 临时 Key 管理
+  routes/agent_api.py  /api/agent/* Agent 操作 API
   templates/         Jinja2 页面（Apple HIG 风格）
   static/            app.css / app.js
 scripts/             运维脚本（MySQL 备份、watchtower 更新诊断）
 sql/schema.sql       表结构（启动时也会自动 CREATE TABLE IF NOT EXISTS）
+AGENTS.md            Agent 接入与仓库开发约定入口
+docs/agent-api.md    Agent 操作 API 完整手册
 docs/对话记录.md     开发对话存档、版本演进、关键决策与踩坑记录
 docs/images/         管理后台界面截图（已脱敏）
 qinglong/            青龙每日奖励检查脚本（可选，网页定时任务已内置同类能力）
-tests/               pytest 自动化测试（106 项）
+tests/               pytest 自动化测试（110 项）
 ```
 
 ## 快速开始（NAS / Docker）
@@ -270,7 +277,35 @@ curl -H "X-Read-Token: <该会话的查询Token>" \
 # 青龙里把 WEBHOOK_READ_TOKEN 填为该会话的查询 Token（或全局 READ_API_TOKEN），WEBHOOK_SOURCE 填对应会话即可
 ```
 
-### 6. 会话定时任务与任务独立通知（内置，无需青龙）
+### 6. Agent 接入（临时 Key + 操作 API）
+
+需要把 Webhook Hub 交给其他 Agent / 插件配置时：
+
+1. 管理员登录后台 →「接入密钥」(`/admin/agent-keys`) → 填写用途、有效期（1～1440 分钟，默认 60）、勾选权限范围 →「生成临时 Key」；**完整 Key 只显示一次**，复制后交给 Agent。
+2. 把 [AGENTS.md](./AGENTS.md) 和 [docs/agent-api.md](./docs/agent-api.md) 连同站点地址、临时 Key 一起提供给 Agent。
+3. Agent 使用请求头 `Authorization: Bearer whk_...`（或 `X-API-Key: whk_...`）调用 `/api/agent/*`，例如：
+
+```bash
+# 自检当前 Key 与权限
+curl -H "Authorization: Bearer $WHK" "http://<NAS IP>:8787/api/agent/me"
+
+# 创建会话（响应里的 secret.token / secret.receive_url 只返回一次）
+curl -X POST "http://<NAS IP>:8787/api/agent/sessions" \
+  -H "Authorization: Bearer $WHK" -H "Content-Type: application/json" \
+  -d '{"session":"bettergi","display_name":"BetterGI 通知","display_fields":["event","message"]}'
+
+# 创建任务并测试通知
+curl -X POST "http://<NAS IP>:8787/api/agent/tasks" \
+  -H "Authorization: Bearer $WHK" -H "Content-Type: application/json" \
+  -d '{"session":"bettergi","name":"每日提醒","cron":"0 11 * * *","scope_type":"today","notify_when":"unmatched","conditions":[{"type":"keyword","value":"已领取"}],"notifiers":[{"type":"pushplus","config":{"token":"<PUSHPLUS_TOKEN>"}}]}'
+curl -X POST "http://<NAS IP>:8787/api/agent/tasks/1/test-notify" -H "Authorization: Bearer $WHK"
+```
+
+- 权限不足返回 `403`（带 `required_scope`）；Key 无效/过期/已吊销返回 `401`；
+- 会话创建后 `session` 标识不可修改；新版本启动会自动创建 `agent_api_keys` 表；
+- 不再使用或怀疑泄露时，在「接入密钥」页点「吊销」立即失效。
+
+### 7. 会话定时任务与任务独立通知（内置，无需青龙）
 
 进入「定时任务」→「新建任务」，每个任务单独填写以下内容：
 
@@ -338,7 +373,7 @@ python qinglong/setup_qinglong_daily_reward.py --base-url http://100.100.10.77:5
 ```bash
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
-.venv\Scripts\python.exe -m pytest -q        # 106 passed
+.venv\Scripts\python.exe -m pytest -q        # 110 passed
 ```
 
 本地不带 `.env` 也可直接运行 `python -m app` 查看 `/healthz` 与登录页（数据库不可用时接口会明确报错，恢复后自动重连）。
@@ -362,4 +397,4 @@ crontab -e
 
 脚本会检查 dump 中出现 `Dump completed` 且 `gzip -t` 校验通过后才替换为正式文件；失败时保留退出码非 0，便于 cron 告警。恢复示例：`gunzip -c webhook_hub_YYYYMMDD_HHMMSS.sql.gz | docker exec -i mysql8 mysql -uroot -p webhook_hub`。
 
-> 升级说明：新版本启动时会自动为 `titles` 补 `signature_secret` / `signature_window_seconds` 列、为 `messages` 补 `search_text` 列并回填历史消息；首次启动回填耗时取决于消息数量，之后启动会快速跳过。登录失败限流缓存与 HMAC 防重放缓存为进程内存储，服务重启后自动清空。
+> 升级说明：新版本启动时会自动为 `titles` 补 `signature_secret` / `signature_window_seconds` 列、为 `messages` 补 `search_text` 列并回填历史消息，并创建 `agent_api_keys` 表（Agent 临时 Key，仅存 SHA-256 哈希）；首次启动回填耗时取决于消息数量，之后启动会快速跳过。登录失败限流缓存与 HMAC 防重放缓存为进程内存储，服务重启后自动清空。
